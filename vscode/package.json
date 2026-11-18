@@ -166,13 +166,7 @@
         { "command": "duoDiffEdit.copyWordsLeft", "group": "0_words@2" },
         { "command": "duoDiffEdit.copyRight", "group": "1_copy@1" },
         { "command": "duoDiffEdit.copyLeft", "group": "1_copy@2" },
-        { "command": "duoDiffEdit.nextBlock", "group": "2_go@1" },
-        { "command": "duoDiffEdit.previousBlock", "group": "2_go@2" },
-        { "command": "duoDiffEdit.nextWords", "group": "2_go@3" },
-        { "command": "duoDiffEdit.previousWords", "group": "2_go@4" },
-        { "command": "duoDiffEdit.stageMine", "when": "duoDiffEdit.inGit", "group": "3_stage@1" },
-        { "command": "duoDiffEdit.stageAgreed", "when": "duoDiffEdit.inGit", "group": "3_stage@2" },
-        { "command": "duoDiffEdit.stageFile", "when": "duoDiffEdit.inGit", "group": "3_stage@3" }
+        { "command": "duoDiffEdit.stageAgreed", "when": "duoDiffEdit.inGit", "group": "3_stage@1" }
       ],
       "commandPalette": [
         {

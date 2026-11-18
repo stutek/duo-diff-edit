@@ -263,6 +263,9 @@ exports.run = async () => {
       `Stage: only the agreed line enters the index, not the one the sides differ in (${JSON.stringify(gitc('show', ':cv.md'))})`);
     check(fs.readFileSync(saves, 'utf8').includes(` STAGE 2-2 ${file}\n`), 'events: Stage is a line too');
     check(fs.readFileSync(file, 'utf8') === 'one\nTWO\nTHREE\n', 'Stage: the file on disk stays as it is');
+    // the runs (the blue lines and their ruler marks, the same list as the hover's button) follow the index at once
+    check(await until(async () => !(await hoverLinks(right, 1)).some((x) => x.command === 'duoDiffEdit.stageAgreed'), 3000),
+      'Stage: the staged line is no longer agreed and unstaged (no blue, no Stage button), without an edit');
 
     // Stage Mine: your text where the sides differ too (the proposal has 'three', you have 'THREE'); never the proposal's
     const edIdx = await cursorOn('right', 2);
@@ -275,6 +278,8 @@ exports.run = async () => {
     check(await until(() => gitc('show', ':cv.md') === 'one\nTWO\nTHREE\n', 5000),
       `Stage mine: your text enters the index, not the proposal (${JSON.stringify(gitc('show', ':cv.md'))})`);
     check(fs.readFileSync(proposal, 'utf8') === 'one\nTWO\nthree\n', 'Stage mine: the proposal is untouched');
+    check(await until(async () => !(await hoverLinks(right, 2)).some((x) => x.command === 'duoDiffEdit.stageMine'), 3000),
+      'Stage mine: the staged change is no longer unstaged (no + in its hover), without an edit');
     // Stage Selected Lines (the same command, from the title or the context menu): every change the selection
     // touches, and only those; git's own Stage Selected Ranges stages nothing in this diff
     await setRight('ONE\nTWO\nTHREE\nfour\n');
@@ -285,9 +290,8 @@ exports.run = async () => {
       'menus: no copy buttons in the title, far from the text; they are over the block, in the context menu and on the keys');
     check(menus['editor/title'].some((x) => x.command === 'duoDiffEdit.stageMine') &&
       menus['editor/context'].some((x) => x.submenu === 'duoDiffEdit.menu' && x.group.startsWith('navigation')) &&
-      ['copyRight', 'copyLeft', 'copyWordsRight', 'copyWordsLeft', 'nextBlock', 'previousBlock', 'nextWords', 'previousWords',
-        'stageMine', 'stageAgreed', 'stageFile'].every((c) => own.includes(c)) && own.slice(0, 2).join() === 'copyWordsRight,copyWordsLeft',
-      `menus: Stage Selected Lines in the title; the context menu opens with the submenu Duo Diff Edit, which holds every command of the diff (${JSON.stringify(own)})`);
+      own.join() === 'copyWordsRight,copyWordsLeft,copyRight,copyLeft,stageAgreed',
+      `menus: Stage Selected Lines in the title; the context menu opens with the submenu Duo Diff Edit, which holds only what acts at the right-clicked place and has no other button: no going (the keys), no Stage Selected Lines (right under it), no Stage File (the title) (${JSON.stringify(own)})`);
     // git's Stage Selected Ranges stands at the top of the menu and cannot be hidden: ours stands above it
     const top = menus['editor/context'].find((x) => x.command === 'duoDiffEdit.stageMine');
     check(top && top.group === 'navigation@1' && top.when.includes('duoDiffEdit.inGit'),
