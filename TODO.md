@@ -7,6 +7,12 @@ tags: [todo, bugs]
 
 # Open points
 
+## Bug: word-wise copy (Alt+Shift+↑/↓) ignores trailing spaces
+
+Recorded 2026-11-18 19:09:51.725787633. The owner, verbatim: »diff edit bug: presledkov na koncu vrstice ne upošteva ob alt+shift dol/gor« ("diff edit bug: it does not take trailing spaces into account with Alt+Shift down/up"). Seen in pair mode on a Markdown mail draft whose lines end in a space (e.g. `odgovori le z da ali ne (in pripombo). `) on one side and not on the other.
+
+**Not checked yet:** whether the word-wise navigation skips a change that is only trailing whitespace, or whether the diff itself ignores it (`diffEditor.ignoreTrimWhitespace`, default true, hides such changes, so Alt+Shift has nothing to step to while the files still differ). First check that setting in the pair diff; if it is on, the fix is to set it off for our diffs, or to treat a trailing-space difference as a word change. Blocks: nothing; the text still differs on disk after a copy.
+
 ## Bug: Restart Extension Host closes the diff windows that are in view
 
 Recorded 2026-11-18 12:00:32.456820096. The owner, verbatim: »restart extension host skrije sekundarna okna VS code?« ("does restart extension host hide VS Code's secondary windows?"). Measured in the log: `2026-11-18 11:59:54.338 closed 2 diff(s) restored from before the reload`. `closeRestored` (`vscode/extension.js`) closes every diff of ours without unsaved edits on activation, meant for a window reload, where a restored auxiliary window may not show; on Restart Extension Host the windows are alive and in view, and closing their tabs closes them.
