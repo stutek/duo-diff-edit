@@ -76,6 +76,14 @@ const { words, touchedWords, wordReplacement } = require('../vscode/blocks');
 const copyWords = (from, to, list, targetSide, eol = '\n') =>
   apply(to, list.map((w) => wordReplacement(split(to, eol), split(from, eol), w, targetSide, eol)), eol);
 
+test('words: a space at the end of a line is a change when whitespace counts, none when it is ignored', () => {
+  const A = ['x y', 'odgovori. '], B = ['x y', 'odgovori.'];
+  assert.deepEqual(words(A, B, blocks(A, B, true), true), []);
+  const w = words(A, B, blocks(A, B, false), false);
+  assert.equal(w.length, 1);
+  assert.deepEqual([w[0].a, w[0].b], [[[1, 9], [1, 10]], [[1, 9], [1, 9]]]);
+});
+
 test('words: one changed word in a line is a change of its own, a changed phrase is one', () => {
   const a = ['alpha beta gamma delta'], b = ['alpha BETA gamma DELTA'];
   const list = words(a, b, blocks(a, b));

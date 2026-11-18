@@ -196,6 +196,9 @@ function diffOf(ed) {
 }
 // The diff at the cursor: its editor, the side the cursor is on ('a' left, 'b' right), both documents, their lines
 // and the changed blocks (or, with byWord, the changes word by word); undefined, with a message, when there is none.
+// Copying compares lines exactly, whatever diffEditor.ignoreTrimWhitespace (default on: the diff then hides a
+// difference in the spaces at the ends of lines); a copy must carry every difference, or the files stay different.
+const EXACT = false;
 async function atCursor(what, byWord, at) {   // at: an editor of the diff with the block selected (the gutter's ← →)
   const ed = at || vscode.window.activeTextEditor, input = diffOf(ed);
   const key = ed && ed.document.uri.toString();
@@ -206,10 +209,9 @@ async function atCursor(what, byWord, at) {   // at: an editor of the diff with 
   }
   const [a, b] = await Promise.all([vscode.workspace.openTextDocument(input.original), vscode.workspace.openTextDocument(input.modified)]);
   const A = a.getText().split(eolOf(a)), B = b.getText().split(eolOf(b));
-  const trim = vscode.workspace.getConfiguration('diffEditor').get('ignoreTrimWhitespace', true);
-  const list = blocks(A, B, trim);
+  const list = blocks(A, B, EXACT);
   if (!list) return void vscode.window.showWarningMessage('Duo Diff Edit: the files differ in too many lines to find the block.');
-  return { ed, side, a, b, A, B, list: byWord ? words(A, B, list, trim) : list };
+  return { ed, side, a, b, A, B, list: byWord ? words(A, B, list, EXACT) : list };
 }
 const pos = (p) => new vscode.Position(p[0], p[1]);
 // The ← and → of the diff's gutter (menu diffEditor/gutter/hunk, a proposed API: shown only where the user enables
@@ -250,7 +252,7 @@ function hover(doc, p) {
   const other = vscode.workspace.textDocuments.find((d) => d.uri.toString() === (side === 'a' ? input.modified : input.original).toString());
   if (!other) return undefined;
   const [A, B] = side === 'a' ? [doc, other] : [other, doc];
-  const list = blocks(A.getText().split(eolOf(A)), B.getText().split(eolOf(B)), vscode.workspace.getConfiguration('diffEditor').get('ignoreTrimWhitespace', true));
+  const list = blocks(A.getText().split(eolOf(A)), B.getText().split(eolOf(B)), EXACT);
   const line = p.line, at = { uri: doc.uri.toString(), line }, out = [];
   // only a block's own lines, or the place of lines removed on this side; not the line below a block (touched's rule)
   const on = (k) => (k[side][0] < k[side][1] ? k[side][0] <= line && line < k[side][1] : k[side][0] === line);
@@ -474,7 +476,7 @@ async function agreed(input) {   // the runs of agreed, unstaged lines of one di
   const [a, b] = await Promise.all([vscode.workspace.openTextDocument(input.original), vscode.workspace.openTextDocument(input.modified)]);
   const A = a.getText().split(eolOf(a)), B = b.getText().split(eolOf(b));
   const index = await indexOf(bin, root, rel), I = index.split(/\r?\n/);
-  const pairs = blocks(A, B, vscode.workspace.getConfiguration('diffEditor').get('ignoreTrimWhitespace', true));
+  const pairs = blocks(A, B, EXACT);
   const hunks = blocks(I, B, false);
   if (!pairs || !hunks) return undefined;
   // a hunk (index → right) is agreed when no line of it on the right is in a block of the pair; a removal (lines
