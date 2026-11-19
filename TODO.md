@@ -7,6 +7,21 @@ tags: [todo, bugs]
 
 # Open points
 
+## Bug: context menu (right click) in the diff keeps closing; preview shortcut does not work
+
+Recorded 2026-11-20 00:21:49.632692352 +0100. Cause NOT found; no fix made. The owner, verbatim: »bug duo-diff-edit desni klik se zapira ves čas, preview bližnjica ne deluje« ("right click keeps closing all the time, the preview shortcut does not work"). Seen about 2026-11-20 00:20 in a pair diff (proposal left, own Markdown file right) while the agent rewrote the proposal several times (`cp` + `mv`, new inode) and the owner accepted blocks. The proposal had not changed for the last minute and the menu still closed.
+
+**Checked (no cause found):**
+* `vscode/extension.js` has no timer that runs on its own: the only polls are `fs.watchFile` on the proposal (500 ms, fires only when mtime or size changes, line 110), on the right file (1000 ms, only on change, line 179) and on the mailbox (line 721); `frameAtCursor` (150 ms) and `refreshAgreed` (300 ms) run after a selection or document change, not periodically. A poll does not explain a closing menu with a still proposal.
+* The log `Duo Diff Edit.log` (window2, session of 2026-11-18 07:22) has no periodic entries after 00:17:24.
+* `vscode/package.json` defines no `ctrl+shift+v` or `ctrl+k v` key; it only binds alt+arrows, ctrl+z/y, ctrl+shift+z.
+* The owner's `~/.config/Code/User/settings.json` has `files.autoSave: afterDelay`, `files.autoSaveDelay: 1000`: every edit (also each accepted block) is saved a second later, which changes the file, fires the git state event and `refreshAgreed` (decorations on the visible editors) and reloads the proposal side.
+* Installed `shd101wyy.markdown-preview-enhanced` 0.8.40 binds `ctrl+shift+v` and `ctrl+k v` (`when: editorLangId =~ /^(markdown|...)$/`) to its own preview, overriding the built-in Markdown preview; it is the likelier owner of the preview shortcut. Not tested whether the left side (scheme `duo-diff-edit-proposal`) has language markdown.
+
+**Hypotheses, to test:** (1) with the extension disabled (`code --disable-extension stutek.duo-diff-edit`) or with `files.autoSave` off, does the menu still close? (2) with markdown-preview-enhanced disabled, does Ctrl+Shift+V open the built-in preview on the right side? (3) a right click on a changed word starts `frameAtCursor` and, 150 ms later, `setDecorations` on both editors plus `revealRange` on the other side; does that close the menu (a `go: shows` log line at the time of a closed menu would show it)? (4) another extension (Claude Code, cSpell) refreshing decorations.
+
+**Blocks:** nothing; annoyance in use.
+
 ## Proposal: a pre-write hook that refuses writes to a file that has an open proposal
 
 Recorded 2026-11-20 00:05:59.430761799 +0100. A proposal only, nothing implemented. Blocks: nothing, improvement.
