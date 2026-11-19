@@ -7,6 +7,16 @@ tags: [todo, bugs]
 
 # Open points
 
+## Proposal: a pre-write hook that refuses writes to a file that has an open proposal
+
+Recorded 2026-11-20 00:05:59.430761799 +0100. A proposal only, nothing implemented. Blocks: nothing, improvement.
+
+**Background:** on 2026-11-19 at 23:51 the owner clicked 📖 to open an analysis in AndrazovAsistent, and Claude wrote into the owner's own file, because the click did not start the skill (the configured skill `turbo-pregled` did not exist; it now does, in `~/.claude/skills/turbo-pregled`). The rule "write only into the proposal" lived only in the skill, so with the skill not running nothing stopped the write.
+
+**Proposal:** a Claude Code hook before the write tools (Edit, Write) that refuses a write to a user's file when a proposal exists for it at `$XDG_RUNTIME_DIR/duo-diff-edit-proposals/<absolute path>`, with the instruction: "write into the proposal; if the diff is not open, the proposal is stale: delete it (rm) and repeat".
+
+**Open questions:** (1) stale proposals left by earlier sessions: the hook cannot tell them from live ones, so the refusal message carries the `rm` instruction; is that enough, or should the hook check that a diff is open? (2) should it also cover the shell (`sed -i`, redirects), not only Edit and Write?
+
 ## Bug: word-wise copy (Alt+Shift+↑/↓) ignores trailing spaces
 
 Recorded 2026-11-18 19:09:51.725787633. The owner, verbatim: »diff edit bug: presledkov na koncu vrstice ne upošteva ob alt+shift dol/gor« ("diff edit bug: it does not take trailing spaces into account with Alt+Shift down/up"). Seen in pair mode on a Markdown mail draft whose lines end in a space (e.g. `odgovori le z da ali ne (in pripombo). `) on one side and not on the other.
