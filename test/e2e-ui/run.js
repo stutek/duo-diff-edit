@@ -62,6 +62,8 @@ exports.run = async () => {
     check(fs.existsSync(proposal) && fs.readFileSync(proposal, 'utf8') === start, 'pair: a new proposal starts as a copy of the file');
     check(fs.existsSync(proposal) && (fs.statSync(proposal).mode & 0o777) === 0o600, 'pair: the proposal is private (mode 600)');
     check(await until(() => docOf(t.input.original), 5000), 'pair: the left side is open as a document');
+    check(await until(() => docOf(t.input.original).languageId === docOf(t.input.modified).languageId, 5000),
+      'pair: the left side has the language of the right file (keys of other extensions, editorLangId, work on it)');
     const left = docOf(t.input.original), right = await vscode.workspace.openTextDocument(t.input.modified);
 
     // the agent writes a proposal: the left side follows without focus or a reload click

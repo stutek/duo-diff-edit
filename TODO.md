@@ -9,6 +9,8 @@ tags: [todo, bugs]
 
 ## Bug: context menu (right click) in the diff keeps closing; preview shortcut does not work
 
+**Fix made 2026-11-20 00:29 (local commit, not pushed; cause of the menu NOT proven, fix removes every redraw the extension does without a change):** `refreshAgreed` (after each autoSave, git state event, tab change) set the Agreed decorations and the `duoDiffEdit.inGit` context on every run; now only when the runs or the value changed. `frameAtCursor` (150 ms after a right-click moves the cursor) redrew both editors and scrolled the other side; `mirror` now sets nothing that is already so and `frameAtCursor` does not scroll. The left side gets the right file's `languageId` (`setTextDocumentLanguage`, only when it differs) so `editorLangId` keys work. Left open: the owner confirms whether the menu still closes (if so, test hypothesis 1: extension disabled). The language of the left side was probably already markdown by its path; if Ctrl+Shift+V still fails, the cause is markdown-preview-enhanced not accepting a `duo-diff-edit-proposal:` document (it previews `file:` only), not the language.
+
 Recorded 2026-11-20 00:21:49.632692352 +0100. Cause NOT found; no fix made. The owner, verbatim: »bug duo-diff-edit desni klik se zapira ves čas, preview bližnjica ne deluje« ("right click keeps closing all the time, the preview shortcut does not work"). Seen about 2026-11-20 00:20 in a pair diff (proposal left, own Markdown file right) while the agent rewrote the proposal several times (`cp` + `mv`, new inode) and the owner accepted blocks. The proposal had not changed for the last minute and the menu still closed.
 
 **Checked (no cause found):**

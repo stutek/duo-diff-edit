@@ -393,16 +393,21 @@ function clearMirror() {
 }
 // Both sides of the change are framed alike: a copy either way replaces one of them with the other (→ the right
 // side's, ← the left side's), so what a copy overwrites is in view before it.
-function mirror({ ed, side, a, b }, w, mine) {
+function mirror({ ed, side, a, b }, w, mine, reveal = true) {
   const other = side === 'a' ? b : a;
   const target = vscode.window.visibleTextEditors.find((t) => t.document.uri.toString() === other.uri.toString());
   if (!target) return;
   const [p, q] = w[side === 'a' ? 'b' : 'a'].map((x) => other.validatePosition(pos(x)));
   const range = new vscode.Range(p, q);
-  if (shown && shown.source !== ed) frame(shown.source);
-  frame(target, range);
-  frame(ed, mine);
-  target.revealRange(range, vscode.TextEditorRevealType.InCenterIfOutsideViewport);
+  // Nothing is set or scrolled that is already so: a right-click on a framed change must not redraw the editors
+  // under the context menu, which closes it.
+  const same = shown && shown.source === ed && shown.target === target && shown.range.isEqual(range) && shown.mine.isEqual(mine);
+  if (!same) {
+    if (shown && shown.source !== ed) frame(shown.source);
+    frame(target, range);
+    frame(ed, mine);
+  }
+  if (reveal) target.revealRange(range, vscode.TextEditorRevealType.InCenterIfOutsideViewport);
   shown = { source: ed, target, range, mine };
   log.info(`go: shows ${other.uri.path} ${range.start.line}:${range.start.character}-${range.end.line}:${range.end.character}`);
 }
@@ -420,7 +425,7 @@ function frameAtCursor(ed) {
     if (n < 0) return;
     const [p, q] = c.list[n][c.side].map((x) => ed.document.validatePosition(pos(x)));
     const mine = new vscode.Range(p, q);
-    if (!(shown && shown.source === ed && shown.mine.isEqual(mine))) mirror(c, c.list[n], mine);
+    if (!(shown && shown.source === ed && shown.mine.isEqual(mine))) mirror(c, c.list[n], mine, false);   // no scrolling: the cursor is already there
   }, 150);
 }
 
@@ -529,7 +534,8 @@ async function intoIndex(file, s, pick) {   // these hunks (index → your file)
   emit(`STAGE ${Math.min(...pick.map((k) => k.b[0])) + 1}-${Math.max(...pick.map((k) => Math.max(k.b[0], k.b[1] - 1))) + 1}`, file);
   refreshAgreed();
 }
-let agreedTimer;
+let agreedTimer, inGitSet;
+const drawn = new WeakMap();   // editor → the runs last drawn on it
 function refreshAgreed() {   // the decorations and Stage buttons of every visible diff of two files, a moment after a change
   clearTimeout(agreedTimer);
   agreedTimer = setTimeout(async () => {
@@ -539,11 +545,15 @@ function refreshAgreed() {   // the decorations and Stage buttons of every visib
       let s;
       try { s = await agreed(input); } catch (e) { log.warn(`agreed: ${e}`); }
       agreedOf.set(input.modified.fsPath, s);
-      ed.setDecorations(AGREED, s ? s.runs.map(([f, l]) => new vscode.Range(f, 0, l, 0)) : []);
+      // only when the runs changed: autoSave and the git state fire this after every save, and a redraw of the
+      // editor closes an open context menu
+      const sig = JSON.stringify(s ? s.runs.map(([f, l]) => [f, l]) : []);
+      if (drawn.get(ed) !== sig) { drawn.set(ed, sig); ed.setDecorations(AGREED, s ? s.runs.map(([f, l]) => new vscode.Range(f, 0, l, 0)) : []); }
     }
     const act = diffOf(vscode.window.activeTextEditor) || (vscode.window.tabGroups.activeTabGroup.activeTab || {}).input;
     const f = act && act.modified && act.modified.scheme === 'file' && act.modified.fsPath;
-    vscode.commands.executeCommand('setContext', 'duoDiffEdit.inGit', !!(f && agreedOf.get(f)));   // Stage buttons only for a file in git
+    const inGit = !!(f && agreedOf.get(f));
+    if (inGitSet !== inGit) { inGitSet = inGit; vscode.commands.executeCommand('setContext', 'duoDiffEdit.inGit', inGit); }   // Stage buttons only for a file in git
   }, 300);
 }
 async function handle([kind, file]) {   // a parsed request: a file in this window's workspace, or an orphan "saved"
@@ -626,6 +636,17 @@ exports.activate = (ctx) => {
   }
   // A save with Ctrl+S on either side of a diff of two files is one line in the events file (mailbox.events): the
   // agent's review starts from it, as files.autoSave saves on its own too and the disk alone cannot tell them apart.
+  // The left side takes the language of the right file, so another extension's keys (Ctrl+Shift+V of a Markdown
+  // preview, `when: editorLangId`) work on it too; set only when it differs (setTextDocumentLanguage reopens the document).
+  const sameLanguage = async (d) => {
+    if (d.uri.scheme !== SCHEME) return;
+    try {
+      const right = await vscode.workspace.openTextDocument(d.uri.with({ scheme: 'file' }));
+      if (right.languageId !== d.languageId) { await vscode.languages.setTextDocumentLanguage(d, right.languageId); log.info(`${d.uri.path}: language ${right.languageId}`); }
+    } catch (e) { log.warn(`language of ${d.uri.path}: ${e}`); }
+  };
+  ctx.subscriptions.push(vscode.workspace.onDidOpenTextDocument(sameLanguage));
+  vscode.workspace.textDocuments.forEach(sameLanguage);
   const eventsDir = box.events();
   let eventsRefused;
   try { eventsRefused = box.prepare(eventsDir); } catch (e) { eventsRefused = String(e); }
