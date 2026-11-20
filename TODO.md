@@ -7,6 +7,18 @@ tags: [todo, bugs]
 
 # Open points
 
+## Bug: the diff does not fill its window, empty space with the Visual Studio Code logo on the right (cause not found, no change made)
+
+Recorded 2026-11-20 07:13:44.044757968 +0100. The owner, verbatim: »duo diff edit ne resizea pravilno, desno je prostor«. Screenshot: the diff (both sides) fills about 3/4 of the window, the title toolbar ends there, to the right is an empty area with the grey Visual Studio Code logo; the right side wraps its lines, the left does not.
+
+Checked, with sources:
+- The extension never splits and never opens a group in the main or auxiliary window: no `splitEditor`, no `ViewColumn.Beside`, no editor layout command (grep of `vscode/*.js`). The only group it creates is the auxiliary window (`newWindow`, `workbench.action.newEmptyEditorWindow`, `vscode/extension.js` line 433), and `vscode.diff` is opened into that group's `viewColumn` (lines 444-445). Groups cannot pile up: `group()` (line 77) reuses `auxGroup`.
+- The extension sets no `wordWrap` or `wrappingColumn`. The owner's `~/.config/Code/User/settings.json` has no `diffEditor.*`, `workbench.editor.*` or `editor.wordWrap`.
+- The window is placed by the KWin script (lines 18-33): `sendClientToScreen`, then `setMaximize(true, true)`, as soon as the window is added. A window maximized right after it appears is the one step that changes the window size while the workbench is already laid out; the toolbar stopping at 3/4 of the width fits a workbench that did not take the new size. Not measured: the e2e runs on X11 without KWin, so this path is untested.
+- Wrapping: Visual Studio Code wraps Markdown by default; the left side is a document of our own scheme whose language is set after opening (`sameLanguage`, line 641), so it may have been laid out as plain text. Not measured.
+
+Next step: the owner tells whether the empty area is a second editor group (right-click it, or Ctrl+Shift+P `View: Close Editor Group`) or an unpainted window (it fills after a window resize). If an unpainted window: delay or drop `setMaximize` in the KWin script and measure on the owner's Wayland session.
+
 ## Bug: context menu (right click) in the diff keeps closing; preview shortcut does not work
 
 **Fix made 2026-11-20 00:29 (local commit, not pushed; cause of the menu NOT proven, fix removes every redraw the extension does without a change):** `refreshAgreed` (after each autoSave, git state event, tab change) set the Agreed decorations and the `duoDiffEdit.inGit` context on every run; now only when the runs or the value changed. `frameAtCursor` (150 ms after a right-click moves the cursor) redrew both editors and scrolled the other side; `mirror` now sets nothing that is already so and `frameAtCursor` does not scroll. The left side gets the right file's `languageId` (`setTextDocumentLanguage`, only when it differs) so `editorLangId` keys work. Left open: the owner confirms whether the menu still closes (if so, test hypothesis 1: extension disabled). The language of the left side was probably already markdown by its path; if Ctrl+Shift+V still fails, the cause is markdown-preview-enhanced not accepting a `duo-diff-edit-proposal:` document (it previews `file:` only), not the language.
