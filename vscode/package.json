@@ -57,6 +57,30 @@
         "icon": "$(arrow-right)"
       },
       {
+        "command": "duoDiffEdit.insertRightAbove",
+        "title": "Insert Suggestion Above the Block on the Right",
+        "category": "Duo Diff Edit",
+        "icon": "$(fold-up)"
+      },
+      {
+        "command": "duoDiffEdit.insertRightBelow",
+        "title": "Insert Suggestion Below the Block on the Right",
+        "category": "Duo Diff Edit",
+        "icon": "$(fold-down)"
+      },
+      {
+        "command": "duoDiffEdit.insertLeftAbove",
+        "title": "Insert Mine Above the Block on the Left",
+        "category": "Duo Diff Edit",
+        "icon": "$(fold-up)"
+      },
+      {
+        "command": "duoDiffEdit.insertLeftBelow",
+        "title": "Insert Mine Below the Block on the Left",
+        "category": "Duo Diff Edit",
+        "icon": "$(fold-down)"
+      },
+      {
         "command": "duoDiffEdit.copyWordsLeft",
         "title": "Prefer My Words (Copy Changed Words Left)",
         "category": "Duo Diff Edit"
@@ -159,13 +183,22 @@
       ],
       "diffEditor/gutter/hunk": [
         { "command": "duoDiffEdit.copyLeft", "when": "duoDiffEdit.twoFiles", "group": "primary@1" },
-        { "command": "duoDiffEdit.copyRight", "when": "duoDiffEdit.twoFiles", "group": "primary@2" }
+        { "command": "duoDiffEdit.copyRight", "when": "duoDiffEdit.twoFiles", "group": "primary@2" },
+        { "command": "duoDiffEdit.stageMine", "when": "duoDiffEdit.twoFiles && duoDiffEdit.inGit", "group": "primary@3" },
+        { "command": "duoDiffEdit.insertRightAbove", "when": "duoDiffEdit.twoFiles", "group": "secondary@1" },
+        { "command": "duoDiffEdit.insertRightBelow", "when": "duoDiffEdit.twoFiles", "group": "secondary@2" },
+        { "command": "duoDiffEdit.insertLeftAbove", "when": "duoDiffEdit.twoFiles", "group": "secondary@3" },
+        { "command": "duoDiffEdit.insertLeftBelow", "when": "duoDiffEdit.twoFiles", "group": "secondary@4" }
       ],
       "duoDiffEdit.menu": [
         { "command": "duoDiffEdit.copyWordsRight", "group": "0_words@1" },
         { "command": "duoDiffEdit.copyWordsLeft", "group": "0_words@2" },
         { "command": "duoDiffEdit.copyRight", "group": "1_copy@1" },
         { "command": "duoDiffEdit.copyLeft", "group": "1_copy@2" },
+        { "command": "duoDiffEdit.insertRightAbove", "group": "2_insert@1" },
+        { "command": "duoDiffEdit.insertRightBelow", "group": "2_insert@2" },
+        { "command": "duoDiffEdit.insertLeftAbove", "group": "2_insert@3" },
+        { "command": "duoDiffEdit.insertLeftBelow", "group": "2_insert@4" },
         { "command": "duoDiffEdit.stageAgreed", "when": "duoDiffEdit.inGit", "group": "3_stage@1" }
       ],
       "commandPalette": [

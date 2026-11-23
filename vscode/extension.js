@@ -17,7 +17,7 @@ const path = require('path');
 const fs = require('fs');
 const { execFile } = require('child_process');
 const box = require('./mailbox');
-const { blocks, touched, replacement, words, touchedWords, wordReplacement, apply } = require('./blocks');
+const { blocks, touched, replacement, insertion, words, touchedWords, wordReplacement, apply } = require('./blocks');
 
 // a helper that hangs (qdbus6 without a session bus waits for one) must not stall opening the diff
 const run = (cmd, args) => new Promise((r) => execFile(cmd, args, { timeout: 3000 }, (err, out) => r(err ? '' : out.trim())));
@@ -228,6 +228,18 @@ function gutterBlock(g) {
   return ed;
 }
 
+// The gutter's Stage (+) reads the right side only: the cursor goes to the hovered block's lines there (or to the
+// place where its lines were removed), whichever side the diff passes first.
+function gutterRight(g) {
+  const m = g && g.mapping, u = m && g.modifiedUri;
+  const uri = u instanceof vscode.Uri ? u.toString() : u && u.scheme ? vscode.Uri.from(u).toString() : '';
+  const ed = uri && vscode.window.visibleTextEditors.find((e) => e.document.uri.toString() === uri && diffOf(e));
+  if (!ed) return undefined;
+  const r = m.modified, first = Math.min(r.startLineNumber - 1, ed.document.lineCount - 1), last = Math.max(first, r.endLineNumberExclusive - 2);
+  ed.selection = new vscode.Selection(first, 0, last, 0);
+  return ed;
+}
+
 // The events file (mailbox.events): what the user did that the disk does not tell
 let eventsFile;
 function emit(what, file) {
@@ -285,7 +297,7 @@ const lastLine = (s) => (s.end.line > s.start.line && s.end.character === 0 ? s.
 
 // Copy Block / Copy Words Left and Right: the blocks or changes the cursor or selection touches (the rule of
 // Revert Block, blocks.touched; for words blocks.touchedWords), from the other side.
-async function copy(targetSide, byWord, at) {
+async function copy(targetSide, byWord, at, where) {   // where 'above' | 'below': insert beside the other side's block, replace nothing
   const c = await atCursor('copy', byWord, at);
   if (!c) return;
   const { ed, side, a, b, A, B, list } = c;
@@ -296,7 +308,7 @@ async function copy(targetSide, byWord, at) {
   const [target, T, S] = targetSide === 'a' ? [a, A, B] : [b, B, A];
   const edit = new vscode.WorkspaceEdit();
   for (const k of hits) {
-    const r = (byWord ? wordReplacement : replacement)(T, S, k, targetSide, eolOf(target));
+    const r = where ? insertion(T, S, k, targetSide, where, eolOf(target)) : (byWord ? wordReplacement : replacement)(T, S, k, targetSide, eolOf(target));
     edit.replace(target.uri, new vscode.Range(pos(r.from), pos(r.to)), r.text);
   }
   if (!(await vscode.workspace.applyEdit(edit))) return void vscode.window.showWarningMessage('Duo Diff Edit: that side cannot be edited.');
@@ -612,7 +624,9 @@ exports.activate = (ctx) => {
   ctx.subscriptions.push(vscode.commands.registerCommand('duoDiffEdit.openPair', (uri) => {   // Explorer: the proposal ↔ the file
     if (uri instanceof vscode.Uri && uri.scheme === 'file') return handle(['pair', uri.fsPath]).catch(fail);
   }));
-  for (const [id, fn] of [['copyLeft', (g) => copy('a', false, hoverLine(g) || gutterBlock(g))], ['copyRight', (g) => copy('b', false, hoverLine(g) || gutterBlock(g))],
+  for (const [id, fn] of [['insertLeftAbove', (g) => copy('a', false, hoverLine(g) || gutterBlock(g), 'above')], ['insertLeftBelow', (g) => copy('a', false, hoverLine(g) || gutterBlock(g), 'below')],
+    ['insertRightAbove', (g) => copy('b', false, hoverLine(g) || gutterBlock(g), 'above')], ['insertRightBelow', (g) => copy('b', false, hoverLine(g) || gutterBlock(g), 'below')],
+    ['copyLeft', (g) => copy('a', false, hoverLine(g) || gutterBlock(g))], ['copyRight', (g) => copy('b', false, hoverLine(g) || gutterBlock(g))],
     ['copyWordsLeft', () => copy('a', true)], ['copyWordsRight', () => copy('b', true)],
     ['nextBlock', () => go(1, false)], ['previousBlock', () => go(-1, false)],
     ['nextWords', () => go(1, true)], ['previousWords', () => go(-1, true)], ['undo', undo], ['redo', redo]]) {
@@ -666,7 +680,7 @@ exports.activate = (ctx) => {
   ctx.subscriptions.push(vscode.workspace.onDidChangeTextDocument((e) => { if ([...agreedOf.keys()].includes(e.document.uri.fsPath) || e.document.uri.scheme === SCHEME) refreshAgreed(); }),
     vscode.window.onDidChangeVisibleTextEditors(refreshAgreed), AGREED,
     vscode.commands.registerCommand('duoDiffEdit.stageMine', (h) => {
-      const f = (diffOf(hoverLine(h) || vscode.window.activeTextEditor) || {}).modified?.fsPath;
+      const f = (diffOf(hoverLine(h) || gutterRight(h) || vscode.window.activeTextEditor) || {}).modified?.fsPath;
       return f ? stageMine(f, false).catch(fail) : undefined;
     }),
     vscode.commands.registerCommand('duoDiffEdit.stageFile', () => {

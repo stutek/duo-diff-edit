@@ -67,6 +67,14 @@ function replacement(target, source, k, targetSide, eol = '\n') {
   return { from: [t0, 0], to: end, text: lines.join(eol) };
 }
 
+// Insert, not replace: the lines of block k on the source side go into the target above or below the block's place
+// there (where: 'above' | 'below'); the target's own lines stay. The edit of replacement() for an empty place.
+function insertion(target, source, k, targetSide, where, eol = '\n') {
+  const sourceSide = targetSide === 'a' ? 'b' : 'a';
+  const at = where === 'above' ? k[targetSide][0] : k[targetSide][1];
+  return replacement(target, source, { [targetSide]: [at, at], [sourceSide]: k[sourceSide] }, targetSide, eol);
+}
+
 // Changes inside the blocks, word by word, so one changed word in a long line moves on its own: [{ k, a: [from,
 // to], b: [from, to] }] with positions [line, character]. A block one side of which has no lines is one change
 // (whole: true), copied by replacement(). Tokens are words, runs of spaces, line breaks and single other characters;
@@ -151,4 +159,4 @@ function apply(text, edits, eol = '\n') {
     .reduce((t, e) => t.slice(0, offset(e.from)) + e.text + t.slice(offset(e.to)), text);
 }
 
-module.exports = { MAX_CELLS, blocks, touched, replacement, words, touchedWords, wordReplacement, apply };
+module.exports = { MAX_CELLS, blocks, touched, replacement, insertion, words, touchedWords, wordReplacement, apply };

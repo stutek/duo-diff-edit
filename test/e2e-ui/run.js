@@ -292,7 +292,7 @@ exports.run = async () => {
       'menus: no copy buttons in the title, far from the text; they are over the block, in the context menu and on the keys');
     check(menus['editor/title'].some((x) => x.command === 'duoDiffEdit.stageMine') &&
       menus['editor/context'].some((x) => x.submenu === 'duoDiffEdit.menu' && x.group.startsWith('navigation')) &&
-      own.join() === 'copyWordsRight,copyWordsLeft,copyRight,copyLeft,stageAgreed',
+      own.join() === 'copyWordsRight,copyWordsLeft,copyRight,copyLeft,insertRightAbove,insertRightBelow,insertLeftAbove,insertLeftBelow,stageAgreed',
       `menus: Stage Selected Lines in the title; the context menu opens with the submenu Duo Diff Edit, which holds only what acts at the right-clicked place and has no other button: no going (the keys), no Stage Selected Lines (right under it), no Stage File (the title) (${JSON.stringify(own)})`);
     // git's Stage Selected Ranges stands at the top of the menu and cannot be hidden: ours stands above it
     const top = menus['editor/context'].find((x) => x.command === 'duoDiffEdit.stageMine');
@@ -356,8 +356,20 @@ exports.run = async () => {
     await cursorOn('right', 1);
     const hunk = (line) => ({ mapping: { original: { startLineNumber: line, endLineNumberExclusive: line + 1 },
       modified: { startLineNumber: line, endLineNumberExclusive: line + 1 } }, originalUri: left.uri, modifiedUri: right.uri });
-    check(menus['diffEditor/gutter/hunk'].map((x) => x.command).join() === 'duoDiffEdit.copyLeft,duoDiffEdit.copyRight',
-      'gutter: ← and → over each block of the diff');
+    check(menus['diffEditor/gutter/hunk'].map((x) => x.command).join() === 'duoDiffEdit.copyLeft,duoDiffEdit.copyRight,duoDiffEdit.stageMine,'
+      + 'duoDiffEdit.insertRightAbove,duoDiffEdit.insertRightBelow,duoDiffEdit.insertLeftAbove,duoDiffEdit.insertLeftBelow',
+      'gutter: ← and →, Stage and the four Insert commands beside each block of the diff, in the strip between the sides');
+    await vscode.commands.executeCommand('duoDiffEdit.insertRightBelow', hunk(2));
+    check(await until(() => right.getText() === 'a\nB\nb\nc\nD\ne\n', 3000), `gutter insert below: the proposal's block goes under the block on the right, nothing replaced (${JSON.stringify(right.getText())})`);
+    await setRight('a\nB\nc\nD\ne\n');
+    await vscode.commands.executeCommand('duoDiffEdit.insertLeftAbove', hunk(4));
+    check(await until(() => left.getText() === 'a\nb\nc\nD\nd\ne\n', 3000), `gutter insert above: my block goes over the block on the left (${JSON.stringify(left.getText())})`);
+    const restore = new vscode.WorkspaceEdit();   // the left as the proposal again
+    restore.replace(left.uri, new vscode.Range(0, 0, left.lineCount, 0), 'a\nb\nc\nd\ne\n');
+    await vscode.workspace.applyEdit(restore);
+    await left.save();
+    await setRight('a\nB\nc\nD\ne\n');
+    await until(() => left.getText() === 'a\nb\nc\nd\ne\n' && !left.isDirty, 5000);
     await vscode.commands.executeCommand('duoDiffEdit.copyRight', hunk(4));
     check(await until(() => right.getText() === 'a\nB\nc\nd\ne\n', 3000), `gutter →: the block under the mouse (line 4) comes to the right, not the cursor's (${JSON.stringify(right.getText())})`);
     await vscode.commands.executeCommand('duoDiffEdit.copyLeft', hunk(2));

@@ -2,7 +2,7 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { blocks, touched, replacement, apply, MAX_CELLS } = require('../vscode/blocks');
+const { blocks, touched, replacement, insertion, apply, MAX_CELLS } = require('../vscode/blocks');
 
 const split = (t, eol = '\n') => t.split(eol);
 // Copy blocks from one side to the other, as the extension does: every edit computed on the texts before any applies.
@@ -90,6 +90,25 @@ test('words: one changed word in a line is a change of its own, a changed phrase
   assert.deepEqual(list.map((w) => [w.a, w.b]), [[[[0, 6], [0, 10]], [[0, 6], [0, 10]]], [[[0, 17], [0, 22]], [[0, 17], [0, 22]]]]);
   assert.equal(words(['one two three'], ['one TWO THREE'], blocks(['one two three'], ['one TWO THREE'])).length, 1);
   assert.equal(copyWords(b.join('\n'), a.join('\n'), [list[1]], 'a'), 'alpha beta gamma DELTA');
+});
+
+test('insertion: the source block goes above or below the place on the target, nothing there is replaced', () => {
+  const a = ['x', 'one', 'y'], b = ['x', 'ONE', 'TWO', 'y'];
+  const [k] = blocks(a, b);
+  const at = (target, source, side, where) => apply(target.join('\n'), [insertion(target, source, k, side, where)]);
+  assert.equal(at(a, b, 'a', 'above'), 'x\nONE\nTWO\none\ny');
+  assert.equal(at(a, b, 'a', 'below'), 'x\none\nONE\nTWO\ny');
+  assert.equal(at(b, a, 'b', 'above'), 'x\none\nONE\nTWO\ny');
+  assert.equal(at(b, a, 'b', 'below'), 'x\nONE\nTWO\none\ny');
+});
+
+test('insertion: below a block at the end of the file, and above one that has no lines on the target', () => {
+  const a = ['x', 'one'], b = ['x', 'ONE'];
+  const [k] = blocks(a, b);
+  assert.equal(apply(a.join('\n'), [insertion(a, b, k, 'a', 'below')]), 'x\none\nONE');
+  const c = ['x', 'y'], d = ['x', 'new', 'y'];
+  const [j] = blocks(c, d);
+  assert.equal(apply(c.join('\n'), [insertion(c, d, j, 'a', 'above')]), 'x\nnew\ny');
 });
 
 test('words: the range on the other side (what Next Changed Words shows there) is the word, or the empty place of an insertion', () => {
