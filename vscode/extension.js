@@ -133,6 +133,101 @@ class Proposals {
   rename(uri) { throw vscode.FileSystemError.NoPermissions(uri); }
   dispose() { for (const stop of this.polled.values()) stop(); this.polled.clear(); }
 }
+
+// "The agent is computing" (mailbox.busy): the left side of that file is saved if it holds unsaved text (so the agent
+// sees it and the later write is no conflict), frozen (read-only in the session, VS Code's own command), greyed with
+// an hourglass, and `BUSY-ACK <file>` goes to the events file, which the agent waits for. All of it goes back when
+// the signal file is gone or older than BUSY_STALE. The command acts on the active editor, so the left side is
+// focused for a moment and the focus returns.
+const FROZEN = vscode.window.createTextEditorDecorationType({
+  isWholeLine: true, backgroundColor: 'rgba(128, 128, 128, 0.35)', opacity: '0.55',
+});
+const frozen = new Map();   // left document uri string → hourglass decoration type (or undefined), while frozen
+let hourglassSvg;
+const hourglass = () => {   // flips about the horizontal axis through the waist (SMIL scaleY 1 → -1 → 1)
+  if (hourglassSvg) return hourglassSvg;
+  const f = path.join(storage, 'hourglass.svg');
+  fs.mkdirSync(storage, { recursive: true });
+  fs.writeFileSync(f, '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><g transform="translate(12 12)"><g>'
+    + '<animateTransform attributeName="transform" type="scale" values="1 1;1 -1;1 1" keyTimes="0;0.5;1" dur="2s" repeatCount="indefinite"/>'
+    + '<path d="M-7 -10H7M-7 10H7" stroke="#bbb" stroke-width="2" stroke-linecap="round"/>'
+    + '<path d="M-6 -10L6 -10L1 0L6 10L-6 10L-1 0Z" fill="none" stroke="#bbb" stroke-width="1.2"/><path d="M-5 -9L5 -9L0 -1Z" fill="#e0b040"/></g></g></svg>');
+  return (hourglassSvg = f);
+};
+let spinner;
+const leftTab = (key) => vscode.window.tabGroups.all.flatMap((g) => g.tabs).find((t) => twoFiles(t.input) && t.input.original.toString() === key);
+// The read-only commands act on the active editor's resource, and in a diff that is the right side (the user's file),
+// so the left side is opened as a tab of its own for a moment, the command runs, and the tab closes: the setting is
+// per resource, so the left side of the diff keeps it.
+async function setReadonly(doc, tab, command) {
+  const had = vscode.window.activeTextEditor;
+  const ed = await vscode.window.showTextDocument(doc, { viewColumn: tab.group.viewColumn, preview: false, preserveFocus: false });
+  try {
+    if (vscode.window.activeTextEditor !== ed) return false;
+    await vscode.commands.executeCommand(command);
+  } finally {
+    const own = vscode.window.tabGroups.all.flatMap((g) => g.tabs).filter((t) => t.input instanceof vscode.TabInputText && t.input.uri.toString() === doc.uri.toString());
+    await vscode.window.tabGroups.close(own);
+    await vscode.commands.executeCommand('vscode.diff', tab.input.original, tab.input.modified, tab.label, { viewColumn: tab.group.viewColumn, preview: false });
+    if (had && had.document.uri.toString() !== doc.uri.toString()) await vscode.window.showTextDocument(had.document, { viewColumn: had.viewColumn, preserveFocus: false });
+  }
+  return true;
+}
+async function freeze(doc) {
+  const key = doc.uri.toString();
+  if (frozen.has(key)) return;
+  if (doc.isDirty) { try { await doc.save(); } catch (e) { log.warn(`${doc.uri.path}: saving before the freeze: ${e}`); } }
+  const tab = leftTab(key);
+  let on = false;
+  if (tab) {
+    try {
+      if (await setReadonly(doc, tab, 'workbench.action.files.setActiveEditorReadonlyInSession')) {
+        const ed = vscode.window.visibleTextEditors.find((e) => e.document.uri.toString() === key);
+        const mark = vscode.window.createTextEditorDecorationType({ gutterIconPath: vscode.Uri.file(hourglass()), gutterIconSize: 'contain' });
+        frozen.set(key, mark);
+        if (ed) { ed.setDecorations(FROZEN, [new vscode.Range(0, 0, Math.max(0, doc.lineCount - 1), 0)]); ed.setDecorations(mark, [new vscode.Range(0, 0, 0, 0)]); }
+        on = true;
+      }
+    } catch (e) { log.warn(`${doc.uri.path}: freezing: ${e}`); }
+  }
+  if (!on) frozen.set(key, undefined);
+  if (!spinner) spinner = vscode.window.setStatusBarMessage('$(loading~spin) the agent is writing a proposal …');
+  log.info(`${doc.uri.path}: left side frozen${on ? '' : ' (not shown: only saved)'}`);
+}
+async function thaw(doc) {
+  const key = doc.uri.toString();
+  if (!frozen.has(key)) return;
+  const mark = frozen.get(key);
+  frozen.delete(key);
+  for (const ed of vscode.window.visibleTextEditors.filter((e) => e.document.uri.toString() === key)) {
+    ed.setDecorations(FROZEN, []);
+    if (mark) ed.setDecorations(mark, []);
+  }
+  if (mark) mark.dispose();
+  const tab = leftTab(key);
+  if (mark && tab) {
+    try { await setReadonly(doc, tab, 'workbench.action.files.resetActiveEditorReadonlyInSession'); } catch (e) { log.warn(`${doc.uri.path}: thawing: ${e}`); }
+  }
+  if (!frozen.size && spinner) { spinner.dispose(); spinner = undefined; }
+  log.info(`${doc.uri.path}: left side thawed`);
+}
+let busyDir, tickBusy = false;
+async function busyTick() {   // every 300 ms; one run at a time
+  if (tickBusy || !busyDir) return;
+  tickBusy = true;
+  try {
+    for (const doc of vscode.workspace.textDocuments.filter((d) => d.uri.scheme === SCHEME)) {
+      const signal = box.proposalOf(doc.uri.fsPath, busyDir);
+      const on = !!signal && box.isBusy(signal);
+      if (on && !frozen.has(doc.uri.toString())) { await freeze(doc); emit('BUSY-ACK', doc.uri.fsPath); }
+      else if (!on && frozen.has(doc.uri.toString())) await thaw(doc);
+    }
+    for (const [key, m] of [...frozen]) {   // a left side that was closed
+      if (!vscode.workspace.textDocuments.some((d) => d.uri.toString() === key)) { if (m) m.dispose(); frozen.delete(key); }
+    }
+    if (!frozen.size && spinner) { spinner.dispose(); spinner = undefined; }
+  } catch (e) { log.warn(`busy: ${e}`); } finally { tickBusy = false; }
+}
 let proposals;            // Proposals, or undefined when its directory is not safe to use
 let proposalsRefused = '';
 
@@ -297,6 +392,7 @@ async function copy(targetSide, byWord, at, where) {   // where 'above' | 'below
     : touched(list, side, s.start.line, lastLine(s)).includes(k))));
   if (!hits.length) return void vscode.window.setStatusBarMessage(`Duo Diff Edit: no ${byWord ? 'changed word' : 'changed block'} at the cursor`, 3000);
   const [target, T, S] = targetSide === 'a' ? [a, A, B] : [b, B, A];
+  if (frozen.has(target.uri.toString())) return void vscode.window.showWarningMessage('Duo Diff Edit: the agent is writing a proposal; the left side is frozen until it is done.');   // a workspace edit ignores read-only
   const edit = new vscode.WorkspaceEdit();
   for (const k of hits) {
     const r = where ? insertion(T, S, k, targetSide, where, eolOf(target)) : (byWord ? wordReplacement : replacement)(T, S, k, targetSide, eolOf(target));
@@ -644,6 +740,9 @@ exports.activate = (ctx) => {
     proposals = new Proposals(dir);
     ctx.subscriptions.push(proposals, vscode.workspace.registerFileSystemProvider(SCHEME, proposals, { isCaseSensitive: process.platform === 'linux' }));
   }
+  busyDir = box.busy();
+  try { if (box.prepare(busyDir)) busyDir = undefined; } catch { busyDir = undefined; }
+  if (busyDir) { const t = setInterval(busyTick, 300); ctx.subscriptions.push({ dispose: () => clearInterval(t) }); }
   // A save with Ctrl+S on either side of a diff of two files is one line in the events file (mailbox.events): the
   // agent's review starts from it, as files.autoSave saves on its own too and the disk alone cannot tell them apart.
   // The left side takes the language of the right file, so another extension's keys (Ctrl+Shift+V of a Markdown

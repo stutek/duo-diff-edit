@@ -39,6 +39,15 @@ const proposals = (env = process.env, home = os.homedir()) => path.join(base(env
 //   <ISO time> STAGE <first>-<last> <file>     Stage agreed lines: lines alike on both sides put into the git index
 // As a shell line: tail -n0 -F "${XDG_RUNTIME_DIR:-$HOME/.cache}/duo-diff-edit-events/saves".
 const events = (env = process.env, home = os.homedir()) => path.join(base(env, home), 'duo-diff-edit-events');
+// "The agent is computing": while the agent builds a proposal for a file it creates this signal file, the file's
+// absolute path under one private directory (as proposals), and deletes it after writing the proposal. The extension
+// then saves and freezes the left side and writes `BUSY-ACK <file>` to the events file. A signal older than
+// BUSY_STALE is dead (the agent crashed): ignored.
+const busy = (env = process.env, home = os.homedir()) => path.join(base(env, home), 'duo-diff-edit-busy');
+const BUSY_STALE = 10 * 60 * 1000;   // ms
+function isBusy(signal, now = Date.now()) {
+  try { const s = fs.lstatSync(signal); return s.isFile() && now - s.mtimeMs < BUSY_STALE; } catch { return false; }
+}
 const eventLine = (when, what, file) => `${when.toISOString()} ${what} ${file}\n`;
 function proposalOf(file, dir, win = WIN) {   // '' for a path that would leave dir (.. segments)
   const p = (win ? path.win32 : path.posix), abs = p.resolve(file);
@@ -128,4 +137,4 @@ function decide({ name, lines, age, complete = true, roots, focused, home = os.h
 // Close diffs restored from before a window reload, never after an extension-host restart in the same window.
 const shouldCloseRestored = (prevSessionId, sessionId) => !sessionId || prevSessionId !== sessionId;
 
-module.exports = { MAX_REQUEST, ORPHAN_AFTER, STALE_AFTER, FORWARDED, location, proposals, proposalOf, events, eventLine, prepare, readRequest, parse, toPath, real, rootsOf, inside, findRoot, decide, shouldCloseRestored };
+module.exports = { MAX_REQUEST, ORPHAN_AFTER, STALE_AFTER, FORWARDED, location, proposals, proposalOf, busy, BUSY_STALE, isBusy, events, eventLine, prepare, readRequest, parse, toPath, real, rootsOf, inside, findRoot, decide, shouldCloseRestored };

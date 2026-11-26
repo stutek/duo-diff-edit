@@ -71,6 +71,40 @@ exports.run = async () => {
     fs.writeFileSync(proposal, proposed);
     check(await until(() => left.getText() === proposed, 5000), 'left: reloads by itself when the agent writes the proposal');
 
+    // the agent computes: the busy signal freezes the left side (saved first, read-only), acknowledged in the events file
+    {
+      const xdg = process.env.XDG_RUNTIME_DIR;
+      const signal = path.join(xdg, 'duo-diff-edit-busy', file.replace(/^\/+/, ''));
+      const saves = path.join(xdg, 'duo-diff-edit-events', 'saves');
+      const acks = () => (fs.existsSync(saves) ? fs.readFileSync(saves, 'utf8').split('\n').filter((l) => l.includes(` BUSY-ACK ${file}`)).length : 0);
+      const before = acks();
+      const edit = (text) => { const e = new vscode.WorkspaceEdit(); e.insert(left.uri, new vscode.Position(0, 0), text); return vscode.workspace.applyEdit(e); };
+      await cursorOn('left', 0);
+      await edit('mine ');
+      check(left.isDirty, 'busy: the left side holds unsaved text of the user');
+      fs.mkdirSync(path.dirname(signal), { recursive: true, mode: 0o700 });
+      fs.writeFileSync(signal, '');
+      check(await until(() => acks() > before, 5000), 'busy: BUSY-ACK of the file is written to the events file');
+      check(!left.isDirty && fs.readFileSync(proposal, 'utf8').startsWith('mine '), 'busy: the unsaved text was saved first, so the agent sees it');
+      const frozenText = left.getText();
+      await cursorOn('left', 0);
+      await vscode.commands.executeCommand('type', { text: 'lost ' });
+      check(left.getText() === frozenText && !left.isDirty, `busy: the left side refuses typing (${JSON.stringify(left.getText().slice(0, 12))})`);
+      if (process.env.DUO_E2E_HOLD) await wait(Number(process.env.DUO_E2E_HOLD));   // time for a screenshot of the frozen side
+      fs.rmSync(signal);
+      check(await until(async () => { await edit('free '); return left.getText().startsWith('free '); }, 5000), 'busy: edits work again once the signal is gone');
+      await left.save();
+      fs.writeFileSync(signal, '');   // a dead signal (older than 10 minutes) freezes nothing
+      const old = new Date(Date.now() - 11 * 60 * 1000);
+      fs.utimesSync(signal, old, old);
+      const n = acks();
+      await wait(1500);
+      check(acks() === n, 'busy: a signal older than 10 minutes is ignored');
+      fs.rmSync(signal);
+      fs.writeFileSync(proposal, proposed);   // the proposal as before
+      check(await until(() => left.getText() === proposed && !left.isDirty, 5000), 'busy: the proposal is back for the next checks');
+    }
+
     // the user takes the first proposal (Copy Block Right, cursor on the right)
     await cursorOn('right', 1);
     await vscode.commands.executeCommand('duoDiffEdit.copyRight');

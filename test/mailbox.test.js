@@ -155,3 +155,17 @@ test('shouldCloseRestored: closes on first start or reload, keeps open diffs on 
   assert.equal(box.shouldCloseRestored('', ''), true);
   assert.equal(box.shouldCloseRestored('s1', ''), true);
 });
+
+test('busy: the signal file of a file, alive for BUSY_STALE', () => {
+  const d = tmp();
+  assert.equal(box.busy({ XDG_RUNTIME_DIR: '/run/user/1000' }, '/home/me'), path.join('/run/user/1000', 'duo-diff-edit-busy'));
+  const sig = box.proposalOf(at('a b.md'), d);
+  assert.ok(sig.startsWith(d));
+  assert.equal(box.isBusy(sig), false);
+  fs.mkdirSync(path.dirname(sig), { recursive: true });
+  fs.writeFileSync(sig, '');
+  assert.equal(box.isBusy(sig), true);
+  assert.equal(box.isBusy(sig, Date.now() + box.BUSY_STALE + 1000), false);
+  fs.rmSync(sig);
+  assert.equal(box.isBusy(sig), false);
+});
