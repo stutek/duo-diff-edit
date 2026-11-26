@@ -82,17 +82,23 @@ exports.run = async () => {
       await cursorOn('left', 0);
       await edit('mine ');
       check(left.isDirty, 'busy: the left side holds unsaved text of the user');
+      const tabs = () => vscode.window.tabGroups.all.flatMap((g) => g.tabs).length;
+      const active = () => { const a = vscode.window.activeTextEditor; return a ? `${a.document.uri.toString()}@${a.viewColumn}` : ''; };
+      const tabsBefore = tabs(), activeBefore = active();
       fs.mkdirSync(path.dirname(signal), { recursive: true, mode: 0o700 });
       fs.writeFileSync(signal, '');
       check(await until(() => acks() > before, 5000), 'busy: BUSY-ACK of the file is written to the events file');
       check(!left.isDirty && fs.readFileSync(proposal, 'utf8').startsWith('mine '), 'busy: the unsaved text was saved first, so the agent sees it');
       const frozenText = left.getText();
+      await wait(500);
+      check(tabs() === tabsBefore && active() === activeBefore, `busy: freezing opens no tab and keeps the active editor (${tabsBefore} → ${tabs()} tabs, ${activeBefore} → ${active()})`);
       await cursorOn('left', 0);
       await vscode.commands.executeCommand('type', { text: 'lost ' });
       check(left.getText() === frozenText && !left.isDirty, `busy: the left side refuses typing (${JSON.stringify(left.getText().slice(0, 12))})`);
       if (process.env.DUO_E2E_HOLD) await wait(Number(process.env.DUO_E2E_HOLD));   // time for a screenshot of the frozen side
       fs.rmSync(signal);
       check(await until(async () => { await edit('free '); return left.getText().startsWith('free '); }, 5000), 'busy: edits work again once the signal is gone');
+      check(tabs() === tabsBefore && active() === activeBefore, `busy: thawing opens no tab and keeps the active editor (${tabs()} tabs, ${active()})`);
       await left.save();
       fs.writeFileSync(signal, '');   // a dead signal (older than 10 minutes) freezes nothing
       const old = new Date(Date.now() - 11 * 60 * 1000);
