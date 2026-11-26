@@ -44,8 +44,9 @@ step('unit tests', [node, '--test', *sorted((root / 'test').glob('*.test.js'))])
 step('build', [sys.executable, root / 'scripts' / 'build-vsix.py'])
 vsix = root / 'dist' / f"{ext['name']}-{ext['version']}.vsix"
 names = sorted(zipfile.ZipFile(vsix).namelist())
-expected = sorted(['extension.vsixmanifest', '[Content_Types].xml', 'extension/LICENSE.md', 'extension/blocks.js',
-                   'extension/extension.js', 'extension/mailbox.js', 'extension/package.json'])
+icons = [f'extension/icons/arrow-{d}-{t}.svg' for d in ('up-right', 'down-right', 'up-left', 'down-left') for t in ('light', 'dark')]
+expected = sorted(['extension.vsixmanifest', '[Content_Types].xml', 'extension/LICENSE.md', 'extension/argv.js',
+                   'extension/blocks.js', 'extension/extension.js', 'extension/mailbox.js', 'extension/package.json', *icons])
 print(f'== package: {names}')
 if names != expected:
     sys.exit(f'check failed: package contents, expected {expected}')

@@ -14,7 +14,8 @@ import pathlib
 import zipfile
 from xml.sax.saxutils import escape, quoteattr
 
-FILES = ['blocks.js', 'extension.js', 'mailbox.js', 'package.json']
+FILES = ['argv.js', 'blocks.js', 'extension.js', 'mailbox.js', 'package.json']
+ICONS = sorted(f'icons/arrow-{d}-{t}.svg' for d in ('up-right', 'down-right', 'up-left', 'down-left') for t in ('light', 'dark'))
 DATE = (1980, 1, 1, 0, 0, 0)   # the earliest a zip can store
 
 root = pathlib.Path(__file__).resolve().parent.parent
@@ -23,9 +24,12 @@ pkg = json.loads((src / 'package.json').read_text(encoding='utf-8'))
 out = root / 'dist' / f"{pkg['name']}-{pkg['version']}.vsix"
 out.parent.mkdir(exist_ok=True)
 
-extra = sorted(f.name for f in src.iterdir() if f.name not in FILES)
+extra = sorted(f.name for f in src.iterdir() if f.name not in FILES and f.name != 'icons')
 if extra:
     raise SystemExit(f'vscode/ holds files the build does not package: {extra}; add them to FILES or move them')
+icon_files = sorted(f'icons/{f.name}' for f in (src / 'icons').iterdir()) if (src / 'icons').is_dir() else []
+if icon_files != ICONS:
+    raise SystemExit(f'vscode/icons/ mismatch: got {icon_files}, expected {ICONS}')
 
 manifest = f'''<?xml version="1.0" encoding="utf-8"?>
 <PackageManifest Version="2.0.0" xmlns="http://schemas.microsoft.com/developer/vsx-schema/2011">
@@ -38,7 +42,8 @@ manifest = f'''<?xml version="1.0" encoding="utf-8"?>
 </PackageManifest>'''
 content_types = '''<?xml version="1.0" encoding="utf-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
 <Default Extension=".json" ContentType="application/json"/><Default Extension=".js" ContentType="application/javascript"/>
-<Default Extension=".md" ContentType="text/markdown"/><Default Extension=".vsixmanifest" ContentType="text/xml"/></Types>'''
+<Default Extension=".md" ContentType="text/markdown"/><Default Extension=".svg" ContentType="image/svg+xml"/>
+<Default Extension=".vsixmanifest" ContentType="text/xml"/></Types>'''
 
 
 def add(z, name, data):
@@ -51,7 +56,7 @@ def add(z, name, data):
 with zipfile.ZipFile(out, 'w') as z:
     add(z, 'extension.vsixmanifest', manifest.encode())
     add(z, '[Content_Types].xml', content_types.encode())
-    for name in FILES:
+    for name in [*FILES, *ICONS]:
         add(z, f'extension/{name}', (src / name).read_bytes())
     add(z, 'extension/LICENSE.md', (root / 'LICENSE').read_bytes())
 

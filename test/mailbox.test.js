@@ -147,3 +147,11 @@ test('decide: an orphan is forwarded to its repository, opened here when no git 
   }
   fs.rmSync(d, { recursive: true, force: true });
 });
+
+test('shouldCloseRestored: closes on first start or reload, keeps open diffs on extension-host restart', () => {
+  assert.equal(box.shouldCloseRestored(undefined, 's1'), true);
+  assert.equal(box.shouldCloseRestored('s1', 's2'), true);
+  assert.equal(box.shouldCloseRestored('s1', 's1'), false);
+  assert.equal(box.shouldCloseRestored('', ''), true);
+  assert.equal(box.shouldCloseRestored('s1', ''), true);
+});

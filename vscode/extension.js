@@ -13,9 +13,11 @@
 // Window placement on the physically largest monitor and raising an existing window are done with a KWin script
 // (KDE Plasma 6); elsewhere the auxiliary window opens where VS Code places it.
 const vscode = require('vscode');
+const os = require('os');
 const path = require('path');
 const fs = require('fs');
 const { execFile } = require('child_process');
+const argv = require('./argv');
 const box = require('./mailbox');
 const { blocks, touched, replacement, insertion, words, touchedWords, wordReplacement, apply } = require('./blocks');
 
@@ -250,48 +252,37 @@ function emit(what, file) {
   } catch (err) { log.warn(`events: ${err}`); }
 }
 
-// The buttons of the line under the mouse, in a hover: Accept suggestion and Prefer mine on a changed block, Stage
-// mine on your change, Stage agreed lines on agreed, unstaged lines (refreshAgreed). A hover, not a CodeLens: a
-// CodeLens is a row of its own that comes and goes with the cursor and with each write of the proposal, and every
-// such row moves the text below it while the user reads or types.
-const HOVER_COMMANDS = ['duoDiffEdit.copyRight', 'duoDiffEdit.copyLeft', 'duoDiffEdit.stageMine', 'duoDiffEdit.stageAgreed'];
-const link = (title, command, args, tip) => `[${title}](command:${command}?${encodeURIComponent(JSON.stringify(args))} "${tip}")`;
-function hover(doc, p) {
-  const ed = vscode.window.visibleTextEditors.find((e) => e.document === doc && diffOf(e));
-  const input = ed && diffOf(ed);
-  if (!input) return undefined;
-  const side = doc.uri.toString() === input.original.toString() ? 'a' : 'b';
-  const other = vscode.workspace.textDocuments.find((d) => d.uri.toString() === (side === 'a' ? input.modified : input.original).toString());
-  if (!other) return undefined;
-  const [A, B] = side === 'a' ? [doc, other] : [other, doc];
-  const list = blocks(A.getText().split(eolOf(A)), B.getText().split(eolOf(B)), EXACT);
-  const line = p.line, at = { uri: doc.uri.toString(), line }, out = [];
-  // only a block's own lines, or the place of lines removed on this side; not the line below a block (touched's rule)
-  const on = (k) => (k[side][0] < k[side][1] ? k[side][0] <= line && line < k[side][1] : k[side][0] === line);
-  if (list && list.some(on)) {
-    out.push(link('→ Accept suggestion', 'duoDiffEdit.copyRight', [at], 'Take the proposal\'s block into your file (Alt+→)'),
-      link('← Prefer mine', 'duoDiffEdit.copyLeft', [at], 'Put your block into the proposal: the agent prepares a new suggestion or says why its own is better (Alt+←)'));
-  }
-  const g = side === 'b' && doc.uri.scheme === 'file' && agreedOf.get(doc.uri.fsPath);
-  if (g) {
-    const run = g.runs.find(([f, l]) => f <= line && line <= l);
-    if (run) out.push(link(`✓ Stage agreed line${run[1] > run[0] ? 's' : ''}`, 'duoDiffEdit.stageAgreed', [doc.uri.fsPath, [run[0], run[1]]], 'Both sides hold these lines alike; put them into the git index (the file stays as it is)'));
-    else if (touched(blocks(g.I, doc.getText().split(eolOf(doc)), false) || [], 'b', line, line).length) {
-      out.push(link('+ Stage mine', 'duoDiffEdit.stageMine', [at], 'Put your text of this change into the git index (the file stays as it is)'));
+// Offer once to add enable-proposed-api to ~/.vscode/argv.json so the middle-strip gutter buttons (← → +) appear.
+// Only writes when the user explicitly clicks Enable; never silent, skipped if argv.json does not exist or was dismissed.
+function checkProposedApi(ctx) {
+  if (ctx.globalState.get('argvPromptDismissed')) return;
+  const file = argv.argvPath(os.homedir());
+  let raw;
+  try { raw = fs.readFileSync(file, 'utf8'); } catch { return; }
+  const extId = ctx.extension.id;
+  if (argv.hasProposedApi(raw, extId)) return;
+  if (!argv.addProposedApi(raw, extId)) return;
+  const enable = 'Enable (needs VS Code restart)', dismiss = "Don't ask again";
+  vscode.window.showInformationMessage(
+    'Duo Diff Edit: middle-strip arrows (← → +) need enable-proposed-api in argv.json.',
+    enable, dismiss,
+  ).then((choice) => {
+    if (choice === dismiss) return void ctx.globalState.update('argvPromptDismissed', true);
+    if (choice !== enable) return;
+    try {
+      const latest = fs.readFileSync(file, 'utf8');
+      const res = argv.addProposedApi(latest, extId);
+      if (!res) return void vscode.window.showWarningMessage(`Duo Diff Edit: could not update ${file}; add "enable-proposed-api": ["${extId}"] manually.`);
+      if (res.changed) argv.writeArgv(file, res.text);
+      log.info(`enabled proposed API in ${file}`);
+      vscode.window.showInformationMessage('Duo Diff Edit: updated argv.json. Fully restart Visual Studio Code for the middle-strip arrows (← → +) to appear.');
+    } catch (e) {
+      log.warn(`updating ${file}: ${e}`);
+      vscode.window.showWarningMessage(`Duo Diff Edit: could not update ${file}: ${e}`);
     }
-  }
-  if (!out.length) return undefined;
-  const md = new vscode.MarkdownString(out.join(' &nbsp;·&nbsp; '));
-  md.isTrusted = { enabledCommands: HOVER_COMMANDS };
-  return new vscode.Hover(md, doc.lineAt(line).range);
+  });
 }
-// A hover button's line ({ uri, line }): the cursor goes there, in that editor, so a command takes that line's block
-function hoverLine(h) {
-  const ed = h && typeof h.uri === 'string' && Number.isInteger(h.line) && vscode.window.visibleTextEditors.find((e) => e.document.uri.toString() === h.uri && diffOf(e));
-  if (!ed || h.line >= ed.document.lineCount) return undefined;
-  ed.selection = new vscode.Selection(h.line, 0, h.line, 0);
-  return ed;
-}
+
 // a selection of whole lines (Shift+↓) ends at the start of the next line, which it does not hold
 const lastLine = (s) => (s.end.line > s.start.line && s.end.character === 0 ? s.end.line - 1 : s.end.line);
 
@@ -612,7 +603,12 @@ exports.activate = (ctx) => {
   storage = ctx.globalStorageUri.fsPath;
   log = vscode.window.createOutputChannel('Duo Diff Edit', { log: true });
   ctx.subscriptions.push(log);
-  closeRestored();
+  const sessionId = vscode.env.sessionId;
+  const prevSessionId = ctx.workspaceState.get('sessionId');
+  void ctx.workspaceState.update('sessionId', sessionId);
+  if (box.shouldCloseRestored(prevSessionId, sessionId)) closeRestored();
+  else log.info('extension host restarted in the same window session; keeping open diff(s)');
+  checkProposedApi(ctx);
   // no await: the notification's promise resolves only when it is closed
   const fail = (e) => { log.error(String(e)); vscode.window.showErrorMessage(`Duo Diff Edit: ${e}`); };
   const setRoots = () => { roots = box.rootsOf((vscode.workspace.workspaceFolders || []).map((f) => f.uri.fsPath)); };
@@ -624,9 +620,9 @@ exports.activate = (ctx) => {
   ctx.subscriptions.push(vscode.commands.registerCommand('duoDiffEdit.openPair', (uri) => {   // Explorer: the proposal ↔ the file
     if (uri instanceof vscode.Uri && uri.scheme === 'file') return handle(['pair', uri.fsPath]).catch(fail);
   }));
-  for (const [id, fn] of [['insertLeftAbove', (g) => copy('a', false, hoverLine(g) || gutterBlock(g), 'above')], ['insertLeftBelow', (g) => copy('a', false, hoverLine(g) || gutterBlock(g), 'below')],
-    ['insertRightAbove', (g) => copy('b', false, hoverLine(g) || gutterBlock(g), 'above')], ['insertRightBelow', (g) => copy('b', false, hoverLine(g) || gutterBlock(g), 'below')],
-    ['copyLeft', (g) => copy('a', false, hoverLine(g) || gutterBlock(g))], ['copyRight', (g) => copy('b', false, hoverLine(g) || gutterBlock(g))],
+  for (const [id, fn] of [['insertLeftAbove', (g) => copy('a', false, gutterBlock(g), 'above')], ['insertLeftBelow', (g) => copy('a', false, gutterBlock(g), 'below')],
+    ['insertRightAbove', (g) => copy('b', false, gutterBlock(g), 'above')], ['insertRightBelow', (g) => copy('b', false, gutterBlock(g), 'below')],
+    ['copyLeft', (g) => copy('a', false, gutterBlock(g))], ['copyRight', (g) => copy('b', false, gutterBlock(g))],
     ['copyWordsLeft', () => copy('a', true)], ['copyWordsRight', () => copy('b', true)],
     ['nextBlock', () => go(1, false)], ['previousBlock', () => go(-1, false)],
     ['nextWords', () => go(1, true)], ['previousWords', () => go(-1, true)], ['undo', undo], ['redo', redo]]) {
@@ -674,13 +670,11 @@ exports.activate = (ctx) => {
       if (t) emit(`SAVE manual ${t.input.original.toString() === key ? 'left' : 'right'}`, t.input.modified.fsPath);
     }));
   }
-  // Accept Suggestion, Prefer Mine and Stage in a hover over the line (hover): no row of its own, so the text never moves
-  ctx.subscriptions.push(vscode.languages.registerHoverProvider([{ scheme: 'file' }, { scheme: SCHEME }], { provideHover: hover }));
   // agreed, unstaged lines follow both sides, the visible editors and the index (the git extension's state)
   ctx.subscriptions.push(vscode.workspace.onDidChangeTextDocument((e) => { if ([...agreedOf.keys()].includes(e.document.uri.fsPath) || e.document.uri.scheme === SCHEME) refreshAgreed(); }),
     vscode.window.onDidChangeVisibleTextEditors(refreshAgreed), AGREED,
     vscode.commands.registerCommand('duoDiffEdit.stageMine', (h) => {
-      const f = (diffOf(hoverLine(h) || gutterRight(h) || vscode.window.activeTextEditor) || {}).modified?.fsPath;
+      const f = (diffOf(gutterRight(h) || vscode.window.activeTextEditor) || {}).modified?.fsPath;
       return f ? stageMine(f, false).catch(fail) : undefined;
     }),
     vscode.commands.registerCommand('duoDiffEdit.stageFile', () => {

@@ -3,7 +3,7 @@
   "publisher": "stutek",
   "displayName": "Duo Diff Edit",
   "description": "Write together with an AI agent, as in Meld: the agent's proposal on the left, your file on the right, blocks copied across either way.",
-  "version": "0.2.6",
+  "version": "0.2.9",
   "license": "MIT",
   "repository": {
     "type": "git",
@@ -60,25 +60,37 @@
         "command": "duoDiffEdit.insertRightAbove",
         "title": "Insert Suggestion Above the Block on the Right",
         "category": "Duo Diff Edit",
-        "icon": "$(fold-up)"
+        "icon": {
+          "light": "icons/arrow-up-right-light.svg",
+          "dark": "icons/arrow-up-right-dark.svg"
+        }
       },
       {
         "command": "duoDiffEdit.insertRightBelow",
         "title": "Insert Suggestion Below the Block on the Right",
         "category": "Duo Diff Edit",
-        "icon": "$(fold-down)"
+        "icon": {
+          "light": "icons/arrow-down-right-light.svg",
+          "dark": "icons/arrow-down-right-dark.svg"
+        }
       },
       {
         "command": "duoDiffEdit.insertLeftAbove",
         "title": "Insert Mine Above the Block on the Left",
         "category": "Duo Diff Edit",
-        "icon": "$(fold-up)"
+        "icon": {
+          "light": "icons/arrow-up-left-light.svg",
+          "dark": "icons/arrow-up-left-dark.svg"
+        }
       },
       {
         "command": "duoDiffEdit.insertLeftBelow",
         "title": "Insert Mine Below the Block on the Left",
         "category": "Duo Diff Edit",
-        "icon": "$(fold-down)"
+        "icon": {
+          "light": "icons/arrow-down-left-light.svg",
+          "dark": "icons/arrow-down-left-dark.svg"
+        }
       },
       {
         "command": "duoDiffEdit.copyWordsLeft",
@@ -184,11 +196,11 @@
       "diffEditor/gutter/hunk": [
         { "command": "duoDiffEdit.copyLeft", "when": "duoDiffEdit.twoFiles", "group": "primary@1" },
         { "command": "duoDiffEdit.copyRight", "when": "duoDiffEdit.twoFiles", "group": "primary@2" },
-        { "command": "duoDiffEdit.stageMine", "when": "duoDiffEdit.twoFiles && duoDiffEdit.inGit", "group": "primary@3" },
-        { "command": "duoDiffEdit.insertRightAbove", "when": "duoDiffEdit.twoFiles", "group": "secondary@1" },
-        { "command": "duoDiffEdit.insertRightBelow", "when": "duoDiffEdit.twoFiles", "group": "secondary@2" },
-        { "command": "duoDiffEdit.insertLeftAbove", "when": "duoDiffEdit.twoFiles", "group": "secondary@3" },
-        { "command": "duoDiffEdit.insertLeftBelow", "when": "duoDiffEdit.twoFiles", "group": "secondary@4" }
+        { "command": "duoDiffEdit.insertRightAbove", "when": "duoDiffEdit.twoFiles", "group": "primary@3" },
+        { "command": "duoDiffEdit.insertRightBelow", "when": "duoDiffEdit.twoFiles", "group": "primary@4" },
+        { "command": "duoDiffEdit.insertLeftAbove", "when": "duoDiffEdit.twoFiles", "group": "primary@5" },
+        { "command": "duoDiffEdit.insertLeftBelow", "when": "duoDiffEdit.twoFiles", "group": "primary@6" },
+        { "command": "duoDiffEdit.stageMine", "when": "duoDiffEdit.twoFiles && duoDiffEdit.inGit", "group": "primary@7" }
       ],
       "duoDiffEdit.menu": [
         { "command": "duoDiffEdit.copyWordsRight", "group": "0_words@1" },

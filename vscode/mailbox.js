@@ -125,4 +125,7 @@ function decide({ name, lines, age, complete = true, roots, focused, home = os.h
   return { action: 'forward', folder: root };
 }
 
-module.exports = { MAX_REQUEST, ORPHAN_AFTER, STALE_AFTER, FORWARDED, location, proposals, proposalOf, events, eventLine, prepare, readRequest, parse, toPath, real, rootsOf, inside, findRoot, decide };
+// Close diffs restored from before a window reload, never after an extension-host restart in the same window.
+const shouldCloseRestored = (prevSessionId, sessionId) => !sessionId || prevSessionId !== sessionId;
+
+module.exports = { MAX_REQUEST, ORPHAN_AFTER, STALE_AFTER, FORWARDED, location, proposals, proposalOf, events, eventLine, prepare, readRequest, parse, toPath, real, rootsOf, inside, findRoot, decide, shouldCloseRestored };

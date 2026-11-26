@@ -188,7 +188,7 @@ exports.run = async () => {
     fs.writeFileSync(proposal, 'P ONE\nP TWO\nend\n');
     check(await until(() => left.getText() === 'P ONE\nP TWO\nend\n', 5000), 'left: loads the next proposal');
     ed = await cursorOn('right', 1);
-    // the buttons are in a hover over the line, never a CodeLens row, which would move the text while the user types
+    // neither CodeLens nor floating hover popups: actions live in the gutter strip, context menu, title and keys
     const ours = ['duoDiffEdit.copyRight', 'duoDiffEdit.copyLeft', 'duoDiffEdit.stageMine', 'duoDiffEdit.stageAgreed'];
     const hoverLinks = async (doc, line) => {
       const hs = await vscode.commands.executeCommand('vscode.executeHoverProvider', doc.uri, new vscode.Position(line, 0));
@@ -199,15 +199,9 @@ exports.run = async () => {
       .filter((l) => l.command && ours.includes(l.command.command));
     check(vscode.workspace.getConfiguration('diffEditor').get('codeLens') !== true, 'no CodeLens: diffEditor.codeLens keeps Visual Studio Code\'s default (off)');
     check((await lensesOfOurs(right)).length === 0, 'no CodeLens: no row of ours over the block at the cursor');
-    let links = [];
-    await until(async () => (links = await hoverLinks(right, 1)).length >= 2, 3000);
-    check(links.some((x) => x.title.includes('Accept suggestion')) && links.some((x) => x.title.includes('Prefer mine')),
-      `hover: Accept suggestion and Prefer mine over a changed line (${JSON.stringify(links.map((x) => x.title))})`);
-    check(!(await hoverLinks(right, 2)).some((x) => x.command.startsWith('duoDiffEdit.copy')), 'hover: no Accept or Prefer over a line both sides hold alike');
-    ed.selection = new vscode.Selection(2, 0, 2, 0);   // the cursor elsewhere: the hover's button takes its own line
-    const accept = links.find((x) => x.command === 'duoDiffEdit.copyRight');
-    if (accept) await vscode.commands.executeCommand(accept.command, ...accept.args);
-    check(await until(() => right.getText() === 'p one\nP TWO\nend\n', 3000), `Accept suggestion from the hover: of two changed lines one below the other, only the hovered one, wherever the cursor is (${JSON.stringify(right.getText())})`);
+    check(!(await hoverLinks(right, 1)).some((x) => ours.includes(x.command)), 'no hover popup: no floating buttons of ours over a changed line');
+    await vscode.commands.executeCommand('duoDiffEdit.copyRight');
+    check(await until(() => right.getText() === 'p one\nP TWO\nend\n', 3000), `Accept suggestion: of two changed lines one below the other, only the cursor\'s line (${JSON.stringify(right.getText())})`);
     check(fs.readFileSync(saves, 'utf8').includes(` ACCEPT 2-2 ${file}\n`), 'events: Accept Suggestion is a line with the lines of the user\'s file');
     ed.selection = new vscode.Selection(0, 0, 1, 0);
     await vscode.commands.executeCommand('duoDiffEdit.copyRight');
@@ -254,34 +248,25 @@ exports.run = async () => {
     fs.writeFileSync(proposal, 'one\nTWO\nthree\n');
     check(await until(() => left.getText() === 'one\nTWO\nthree\n', 5000), 'agreed: the left loads the proposal with the same second line');
     await cursorOn('right', 0);
-    let stages = [];
-    await until(async () => (stages = (await hoverLinks(right, 1)).filter((x) => x.command === 'duoDiffEdit.stageAgreed')).length > 0, 10000);
-    const stage0 = (await hoverLinks(right, 0)).filter((x) => x.command === 'duoDiffEdit.stageAgreed');
-    check(stages.length === 1 && JSON.stringify(stages[0].args[1]) === '[1,1]' && stage0.length === 0,
-      `agreed: a Stage button in the hover of the line alike on both sides and not in the index, none on a staged line (${JSON.stringify(stages.map((x) => x.args))})`);
+    await wait(1000);   // let refreshAgreed run
     check((await lensesOfOurs(right)).length === 0, 'agreed: no CodeLens row over the agreed lines');
-    if (stages.length) await vscode.commands.executeCommand(stages[0].command, ...stages[0].args);
+    check(!(await hoverLinks(right, 1)).some((x) => ours.includes(x.command)), 'agreed: no floating hover popup over agreed lines');
+    await vscode.commands.executeCommand('duoDiffEdit.stageAgreed', file, [1, 1]);
     check(await until(() => gitc('show', ':cv.md') === 'one\nTWO\nthree\n', 5000),
       `Stage: only the agreed line enters the index, not the one the sides differ in (${JSON.stringify(gitc('show', ':cv.md'))})`);
     check(fs.readFileSync(saves, 'utf8').includes(` STAGE 2-2 ${file}\n`), 'events: Stage is a line too');
     check(fs.readFileSync(file, 'utf8') === 'one\nTWO\nTHREE\n', 'Stage: the file on disk stays as it is');
-    // the runs (the blue lines and their ruler marks, the same list as the hover's button) follow the index at once
-    check(await until(async () => !(await hoverLinks(right, 1)).some((x) => x.command === 'duoDiffEdit.stageAgreed'), 3000),
-      'Stage: the staged line is no longer agreed and unstaged (no blue, no Stage button), without an edit');
 
-    // Stage Mine: your text where the sides differ too (the proposal has 'three', you have 'THREE'); never the proposal's
-    const edIdx = await cursorOn('right', 2);
-    let mine = [];
-    await until(async () => (mine = (await hoverLinks(right, 2)).filter((x) => x.command === 'duoDiffEdit.stageMine')).length > 0, 10000);
-    check(mine.length === 1 && mine[0].args[0].line === 2, `Stage mine: one button in the hover of your change (${JSON.stringify(mine.map((x) => x.args))})`);
+    // Stage Mine from the gutter (+): your text where the sides differ too (the proposal has 'three', you have 'THREE'); never the proposal's
+    const edIdx = await cursorOn('right', 0);
     check(edIdx && edIdx.document === right, 'Stage mine: the cursor is on your file');
-    edIdx.selection = new vscode.Selection(0, 0, 0, 0);   // the cursor elsewhere: the hover's button takes its own line
-    if (mine.length) await vscode.commands.executeCommand(mine[0].command, ...mine[0].args);
+    check(!(await hoverLinks(right, 2)).some((x) => ours.includes(x.command)), 'Stage mine: no floating hover popup over unstaged change');
+    const stageHunk = { mapping: { original: { startLineNumber: 3, endLineNumberExclusive: 4 },
+      modified: { startLineNumber: 3, endLineNumberExclusive: 4 } }, originalUri: left.uri, modifiedUri: right.uri };
+    await vscode.commands.executeCommand('duoDiffEdit.stageMine', stageHunk);
     check(await until(() => gitc('show', ':cv.md') === 'one\nTWO\nTHREE\n', 5000),
-      `Stage mine: your text enters the index, not the proposal (${JSON.stringify(gitc('show', ':cv.md'))})`);
+      `Stage mine (gutter +): your text enters the index, not the proposal (${JSON.stringify(gitc('show', ':cv.md'))})`);
     check(fs.readFileSync(proposal, 'utf8') === 'one\nTWO\nthree\n', 'Stage mine: the proposal is untouched');
-    check(await until(async () => !(await hoverLinks(right, 2)).some((x) => x.command === 'duoDiffEdit.stageMine'), 3000),
-      'Stage mine: the staged change is no longer unstaged (no + in its hover), without an edit');
     // Stage Selected Lines (the same command, from the title or the context menu): every change the selection
     // touches, and only those; git's own Stage Selected Ranges stages nothing in this diff
     await setRight('ONE\nTWO\nTHREE\nfour\n');
@@ -356,9 +341,9 @@ exports.run = async () => {
     await cursorOn('right', 1);
     const hunk = (line) => ({ mapping: { original: { startLineNumber: line, endLineNumberExclusive: line + 1 },
       modified: { startLineNumber: line, endLineNumberExclusive: line + 1 } }, originalUri: left.uri, modifiedUri: right.uri });
-    check(menus['diffEditor/gutter/hunk'].map((x) => x.command).join() === 'duoDiffEdit.copyLeft,duoDiffEdit.copyRight,duoDiffEdit.stageMine,'
-      + 'duoDiffEdit.insertRightAbove,duoDiffEdit.insertRightBelow,duoDiffEdit.insertLeftAbove,duoDiffEdit.insertLeftBelow',
-      'gutter: ← and →, Stage and the four Insert commands beside each block of the diff, in the strip between the sides');
+    check(menus['diffEditor/gutter/hunk'].map((x) => x.command).join() === 'duoDiffEdit.copyLeft,duoDiffEdit.copyRight,'
+      + 'duoDiffEdit.insertRightAbove,duoDiffEdit.insertRightBelow,duoDiffEdit.insertLeftAbove,duoDiffEdit.insertLeftBelow,duoDiffEdit.stageMine',
+      'gutter: ←, →, the four Insert arrows (↗ ↘ ↖ ↙) and Stage (+) directly in the primary strip between the sides');
     await vscode.commands.executeCommand('duoDiffEdit.insertRightBelow', hunk(2));
     check(await until(() => right.getText() === 'a\nB\nb\nc\nD\ne\n', 3000), `gutter insert below: the proposal's block goes under the block on the right, nothing replaced (${JSON.stringify(right.getText())})`);
     await setRight('a\nB\nc\nD\ne\n');
