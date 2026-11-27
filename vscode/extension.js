@@ -544,15 +544,37 @@ async function newWindow() {   // empty auxiliary window; its group is the last 
   return all.length > n ? all.reduce((a, b) => (b.viewColumn > a.viewColumn ? b : a)) : undefined;
 }
 
-async function showInAux(diffs) {   // diffs: [[left, right, title], …]; every diff gets focus (window and tab)
+// A diff already open in the auxiliary window: a request for it again (an agent "refreshing" it, a second 📖 click)
+// must not move the user's focus, caret or view while they type there. vscode.diff with preserveFocus: false on an
+// open diff takes the focus into its right side (measured in test/e2e-ui: typing on the left then went elsewhere),
+// and raising the window takes the keyboard from any other program. So: the active tab of its group, nothing at all;
+// a tab behind another one, brought to the front with preserveFocus (the selection of each side is kept by the
+// editor's view state); never a raise. Lost: a 📖 click no longer raises a diff that is already open in a window
+// behind others; a request cannot tell a click from an agent.
+const openTab = (g, left, right) => g && g.tabs.find((t) => t.input instanceof vscode.TabInputTextDiff
+  && t.input.original.toString() === left.toString() && t.input.modified.toString() === right.toString());
+// The pair and git diffs this window's auxiliary window shows, for the mailbox (box.decide, shown): a window that
+// shows a diff takes a request for it before any other window whose workspace holds the file.
+const shownDiffs = () => (group() ? group().tabs : []).filter((t) => t.input instanceof vscode.TabInputTextDiff && isOurDiff(t))
+  .map((t) => box.shownKey(t.input.original.scheme === SCHEME ? 'pair' : 'git', t.input.modified.fsPath));
+async function showInAux(diffs) {   // diffs: [[left, right, title], …]; every new diff gets focus (window and tab)
   let g = group();
+  const fresh = diffs.filter(([left, right, title]) => {
+    const t = openTab(g, left, right);
+    if (t) log.info(`${title}: already open${t.isActive ? ', left as it is' : ', brought to the front without focus'}`);
+    return !t;
+  });
+  for (const [left, right, title] of diffs.filter(([l, r]) => { const t = openTab(g, l, r); return t && !t.isActive; })) {
+    await vscode.commands.executeCommand('vscode.diff', left, right, title, { preview: false, preserveFocus: true, viewColumn: g.viewColumn });
+  }
+  if (!fresh.length) return;
   if (!g) { await kwin(storage); g = auxGroup = await newWindow(); }   // KWin watches before the window appears; never in the main window
-  for (const [left, right, title] of diffs) {
+  for (const [left, right, title] of fresh) {
     await vscode.commands.executeCommand('vscode.diff', left, right, title,
       { preview: false, preserveFocus: false, ...(g && { viewColumn: g.viewColumn }) });
   }
   await wait(300);   // the window title follows the active tab
-  await kwin(storage, diffs[diffs.length - 1][2]);
+  await kwin(storage, fresh[fresh.length - 1][2]);
 }
 
 // git as the git extension found it (not a git.exe in the current directory on Windows), in a repository that
@@ -824,7 +846,7 @@ exports.activate = (ctx) => {
       for (const name of names.filter((n) => !n.startsWith('.'))) {
         const f = path.join(mailbox, name), req = box.readRequest(f);
         if (!req) continue;
-        const d = box.decide({ name, ...req, roots, focused: vscode.window.state.focused });
+        const d = box.decide({ name, ...req, roots, focused: vscode.window.state.focused, shown: shownDiffs() });
         if (d.action === 'wait') young = true;
         if (!['own', 'forward', 'refuse', 'drop'].includes(d.action)) continue;
         const taken = ours(name);

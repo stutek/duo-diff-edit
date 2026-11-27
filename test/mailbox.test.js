@@ -113,8 +113,9 @@ test('findRoot: .git directory or file, without running git', () => {
 test('decide: own, being written, young orphan, leave, drop, rest', () => {
   const own = `git ${at('a.md')}`, other = `git ${path.join(path.dirname(proj), 'other', 'b.md')}`;
   const base = { name: '1', roots, focused: false };
-  assert.deepEqual(box.decide({ ...base, lines: [own, ''], age: 0 }), { action: 'own', reqs: [['git', at('a.md')]], rest: [] });
-  assert.deepEqual(box.decide({ ...base, lines: [own, other], age: 0 }), { action: 'own', reqs: [['git', at('a.md')]], rest: [other] });
+  assert.deepEqual(box.decide({ ...base, lines: [own, ''], age: 0 }), { action: 'wait' });   // a window that shows the diff goes first
+  assert.deepEqual(box.decide({ ...base, lines: [own, ''], age: box.HOLDER_FIRST }), { action: 'own', reqs: [['git', at('a.md')]], rest: [] });
+  assert.deepEqual(box.decide({ ...base, lines: [own, other], age: box.HOLDER_FIRST }), { action: 'own', reqs: [['git', at('a.md')]], rest: [other] });
   assert.deepEqual(box.decide({ ...base, lines: [own], age: 0, complete: false }), { action: 'wait' });
   assert.deepEqual(box.decide({ ...base, lines: [''], age: 0, complete: false }), { action: 'wait' });   // created, not yet written
   assert.deepEqual(box.decide({ ...base, lines: [other], age: 100 }), { action: 'wait' });
@@ -123,6 +124,17 @@ test('decide: own, being written, young orphan, leave, drop, rest', () => {
   assert.deepEqual(box.decide({ ...base, name: `${box.FORWARDED}1`, lines: [own], age: 2000 }).action, 'own');
   assert.deepEqual(box.decide({ ...base, lines: [own], age: box.STALE_AFTER + 1 }), { action: 'drop' });   // a reload never replays old clicks
   assert.deepEqual(box.decide({ ...base, lines: ['hello'], age: 0 }), { action: 'drop' });
+});
+
+test('decide: the window that shows the diff takes a request for it at once, another waits for it', () => {
+  const pair = `pair ${at('a.md')}`, b = `pair ${at('b.md')}`, outside = path.join(path.dirname(proj), 'other', 'c.md');
+  const base = { name: '1', roots, focused: false, age: 0 };
+  const shown = [box.shownKey('pair', at('a.md')), box.shownKey('pair', outside)];
+  assert.deepEqual(box.decide({ ...base, lines: [pair], shown }), { action: 'own', reqs: [['pair', at('a.md')]], rest: [] });
+  assert.deepEqual(box.decide({ ...base, lines: [pair] }), { action: 'wait' });   // two windows hold a.md: the other may show it
+  assert.deepEqual(box.decide({ ...base, lines: [pair, b], shown }), { action: 'own', reqs: [['pair', at('a.md')]], rest: [b] });
+  assert.deepEqual(box.decide({ ...base, lines: [`git ${at('a.md')}`], shown }), { action: 'wait' });   // another kind of diff
+  assert.deepEqual(box.decide({ ...base, roots: [], lines: [`pair ${outside}`], shown }), { action: 'own', reqs: [['pair', outside]], rest: [] });   // an orphan it opened
 });
 
 test('decide: an orphan is forwarded to its repository, opened here when no git runs, else refused', () => {

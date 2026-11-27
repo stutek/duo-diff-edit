@@ -6,7 +6,8 @@
 //
 // A request file holds lines "pair <absolute path>" (the agent's proposal ↔ the file), "git <absolute path>"
 // (index ↔ buffer) or "saved <absolute path>" (disk ↔ buffer), each ending in a newline; a file whose last line has
-// no newline is still being written. The window whose workspace holds the path takes the request. A request no
+// no newline is still being written. The window whose workspace holds the path takes the request; of several such
+// windows, the one that already shows that diff (decide, shown). A request no
 // workspace claims (an orphan) is, after ORPHAN_AFTER, taken by the focused window: a "pair" or "saved" request it
 // opens itself (no git runs); for a "git" request it renames the file to
 // "open-<name>" and opens the repository's folder in a window of its own, where Visual Studio Code's Workspace Trust
@@ -21,6 +22,7 @@ const path = require('path');
 const MAX_REQUEST = 64 * 1024;   // bytes; a request is a few lines
 const ORPHAN_AFTER = 1500;       // ms: the project's own window gets the first chance
 const STALE_AFTER = 60000;       // ms
+const HOLDER_FIRST = 1000;       // ms: a window that already shows the diff gets the first chance (it polls every 500 ms)
 const FORWARDED = 'open-';       // name prefix of a request forwarded to a new window of its project
 const WIN = process.platform === 'win32';
 
@@ -116,13 +118,22 @@ function findRoot(file) {
 //   { action: 'drop' }              stale or without a request: delete it
 //   { action: 'wait' }              still being written, or a young orphan: look again after ORPHAN_AFTER
 //   { action: '' }                  leave it to another window
-function decide({ name, lines, age, complete = true, roots, focused, home = os.homedir() }) {
+// shown: the diffs this window already shows, as shownKey(kind, file). Two windows can both hold a file (nested
+// workspace folders); the one that shows its diff takes the request at once, any other waits HOLDER_FIRST for it, so
+// a second request never opens the same diff in a second window (two editors of one file, then a save conflict).
+const shownKey = (kind, file) => `${kind} ${fold(real(file))}`;
+function decide({ name, lines, age, complete = true, roots, focused, shown = [], home = os.homedir() }) {
   if (age > STALE_AFTER) return { action: 'drop' };
   if (!complete) return { action: 'wait' };
   const reqs = lines.map((l) => [l, parse(l)]).filter(([, r]) => r);
   if (!reqs.length) return { action: 'drop' };
   const split = (take) => ({ reqs: reqs.filter(take).map(([, r]) => r), rest: reqs.filter((x) => !take(x)).map(([l]) => l) });
-  if (reqs.some(([, r]) => inside(r[1], roots))) return { action: 'own', ...split(([, r]) => inside(r[1], roots)) };
+  const here = ([, r]) => shown.includes(shownKey(r[0], r[1]));
+  if (reqs.some(here)) return { action: 'own', ...split(here) };
+  if (reqs.some(([, r]) => inside(r[1], roots))) {
+    if (age < HOLDER_FIRST) return { action: 'wait' };
+    return { action: 'own', ...split(([, r]) => inside(r[1], roots)) };
+  }
   if (name.startsWith(FORWARDED)) return { action: '' };
   if (age < ORPHAN_AFTER) return { action: 'wait' };
   if (!focused) return { action: '' };
@@ -137,4 +148,4 @@ function decide({ name, lines, age, complete = true, roots, focused, home = os.h
 // Close diffs restored from before a window reload, never after an extension-host restart in the same window.
 const shouldCloseRestored = (prevSessionId, sessionId) => !sessionId || prevSessionId !== sessionId;
 
-module.exports = { MAX_REQUEST, ORPHAN_AFTER, STALE_AFTER, FORWARDED, location, proposals, proposalOf, busy, BUSY_STALE, isBusy, events, eventLine, prepare, readRequest, parse, toPath, real, rootsOf, inside, findRoot, decide, shouldCloseRestored };
+module.exports = { MAX_REQUEST, ORPHAN_AFTER, STALE_AFTER, HOLDER_FIRST, shownKey, FORWARDED, location, proposals, proposalOf, busy, BUSY_STALE, isBusy, events, eventLine, prepare, readRequest, parse, toPath, real, rootsOf, inside, findRoot, decide, shouldCloseRestored };

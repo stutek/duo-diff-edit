@@ -401,6 +401,53 @@ exports.run = async () => {
     check(await until(() => left.getText() === 'a\nB\nc\nd\ne\n', 3000), `gutter ←: the block under the mouse (line 2) goes to the left (${JSON.stringify(left.getText())})`);
     await vscode.commands.executeCommand('workbench.action.files.revert');
 
+    // a second `pair` for the diff already open (an agent "refreshing" it while the user types on the left) changes
+    // nothing the user sees: the same active editor, caret and visible lines, and typed text goes where the caret was
+    {
+      const long = Array.from({ length: 200 }, (_, i) => `line ${i + 1}`).join('\n') + '\n';
+      await setRight(long);
+      const set = new vscode.WorkspaceEdit();   // the left (unsaved after the gutter's ←) as a long proposal, saved
+      set.replace(left.uri, new vscode.Range(0, 0, left.lineCount, 0), long.replace('line 120\n', 'line 120, proposed\n'));
+      await vscode.workspace.applyEdit(set);
+      await left.save();
+      check(await until(() => left.getText().includes('line 120, proposed') && !left.isDirty, 5000), 'second pair: the left loads a long proposal');
+      const ed = await cursorOn('left', 150);
+      ed.revealRange(new vscode.Range(150, 0, 150, 0), vscode.TextEditorRevealType.InCenter);
+      await until(() => ed.visibleRanges[0] && ed.visibleRanges[0].start.line > 100, 3000);
+      await wait(500);
+      const state = () => {
+        const a = vscode.window.activeTextEditor;
+        return { editor: a ? a.document.uri.toString() : '', caret: a ? `${a.selection.active.line}:${a.selection.active.character}` : '',
+          top: ed.visibleRanges[0] ? ed.visibleRanges[0].start.line : -1, tab: (vscode.window.tabGroups.activeTabGroup.activeTab || {}).label };
+      };
+      const before = JSON.stringify(state());
+      const req = path.join(box, `${Date.now()}-again`);
+      fs.writeFileSync(req, `pair ${file}\n`);
+      check(await until(() => !fs.existsSync(req), 5000), 'second pair: the request is taken');
+      await wait(1500);   // time for the diff to be shown again, if it is
+      const after = JSON.stringify(state());
+      check(after === before, `second pair: active editor, caret, first visible line and active tab unchanged (${before} → ${after})`);
+      check(vscode.window.tabGroups.all.flatMap((g) => g.tabs).filter((x) => x === diffTab() || (x.input instanceof vscode.TabInputTextDiff && x.input.modified.fsPath === file)).length === 1,
+        'second pair: still one tab of the diff');
+      await vscode.commands.executeCommand('type', { text: 'typed ' });
+      check(await until(() => left.lineAt(150).text === 'typed line 151', 2000) && left.lineAt(0).text === 'line 1',
+        `second pair: typing goes to the caret's line 151, not line 1 (${JSON.stringify(left.lineAt(0).text)}, ${JSON.stringify(left.lineAt(150).text)})`);
+      await vscode.commands.executeCommand('workbench.action.files.revert');
+      // the diff behind another tab of its window: a request brings it to the front, with the left's caret where it was
+      const g = diffTab().group, other = path.join(path.dirname(file), 'other.md');
+      fs.writeFileSync(other, 'other\n');
+      await vscode.window.showTextDocument(vscode.Uri.file(other), { viewColumn: g.viewColumn, preview: false });
+      check(await until(() => !diffTab().isActive, 3000), 'second pair, diff behind: another tab is in front');
+      const req2 = path.join(box, `${Date.now()}-behind`);
+      fs.writeFileSync(req2, `pair ${file}\n`);
+      check(await until(() => !fs.existsSync(req2) && diffTab().isActive, 5000), 'second pair, diff behind: the diff comes to the front');
+      const leftOf = () => vscode.window.visibleTextEditors.find((e) => e.document.uri.toString() === left.uri.toString());
+      await until(() => leftOf(), 3000);
+      const leftEd = leftOf();
+      check(leftEd && leftEd.selection.active.line === 150, `second pair, diff behind: the left's caret stays on line 151 (${leftEd && leftEd.selection.active.line + 1})`);
+      await vscode.window.tabGroups.close(g.tabs.filter((x) => x.input instanceof vscode.TabInputText && x.input.uri.fsPath === other));
+    }
+
     // the keys, as Meld's (Visual Studio Code on a display without a window manager has no key focus to press them)
     const keys = Object.fromEntries(vscode.extensions.getExtension('stutek.duo-diff-edit').packageJSON.contributes.keybindings
       .map((k) => [k.key, k.command.replace('duoDiffEdit.', '')]));
