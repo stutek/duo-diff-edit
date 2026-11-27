@@ -143,23 +143,47 @@ class Proposals {
 
 // "The agent is computing" (mailbox.busy): the left side of that file is saved if it holds unsaved text (so the agent
 // sees it and the later write is no conflict), frozen (read-only through the provider's stat), greyed with
-// an hourglass, and `BUSY-ACK <file>` goes to the events file, which the agent waits for. All of it goes back when
+// two turning gears in the middle, and `BUSY-ACK <file>` goes to the events file, which the agent waits for. All of it goes back when
 // the signal file is gone or older than BUSY_STALE.
 const FROZEN = vscode.window.createTextEditorDecorationType({
   isWholeLine: true, backgroundColor: 'rgba(128, 128, 128, 0.35)', opacity: '0.55',
 });
-const frozen = new Map();   // left document uri string → hourglass decoration type (or undefined), while frozen
-let hourglassSvg;
-const hourglass = () => {   // flips about the horizontal axis through the waist (SMIL scaleY 1 → -1 → 1)
-  if (hourglassSvg) return hourglassSvg;
-  const f = path.join(storage, 'hourglass.svg');
-  fs.mkdirSync(storage, { recursive: true });
-  fs.writeFileSync(f, '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><g transform="translate(12 12)"><g>'
-    + '<animateTransform attributeName="transform" type="scale" values="1 1;1 -1;1 1" keyTimes="0;0.5;1" dur="2s" repeatCount="indefinite"/>'
-    + '<path d="M-7 -10H7M-7 10H7" stroke="#bbb" stroke-width="2" stroke-linecap="round"/>'
-    + '<path d="M-6 -10L6 -10L1 0L6 10L-6 10L-1 0Z" fill="none" stroke="#bbb" stroke-width="1.2"/><path d="M-5 -9L5 -9L0 -1Z" fill="#e0b040"/></g></g></svg>');
-  return (hourglassSvg = f);
+const frozen = new Map();   // left document uri string → gears decoration type (or undefined), while frozen
+let gearsSvg;
+const gearPath = (teeth, r0, r1) => {   // gear outline around (0, 0): `teeth` teeth between the radii r0 and r1
+  const pts = [], step = Math.PI * 2 / teeth;
+  for (let i = 0; i < teeth; i++) for (const [k, r] of [[0.05, r0], [0.2, r1], [0.5, r1], [0.65, r0]]) {
+    const a = (i + k) * step; pts.push(`${(r * Math.cos(a)).toFixed(2)} ${(r * Math.sin(a)).toFixed(2)}`);
+  }
+  return `M${pts.join('L')}Z`;
 };
+const gears = () => {   // two gears turning in opposite directions (SMIL rotate)
+  if (gearsSvg) return gearsSvg;
+  const f = path.join(storage, 'gears.svg');
+  const turn = (to, dur) => `<animateTransform attributeName="transform" type="rotate" from="0" to="${to}" dur="${dur}" repeatCount="indefinite"/>`;
+  fs.mkdirSync(storage, { recursive: true });
+  fs.writeFileSync(f, '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 64">'
+    + `<g transform="translate(30 36)"><g fill="#e0b040" stroke="#7a5a10" stroke-width="1.5" fill-rule="evenodd">${turn(360, '4s')}<path d="${gearPath(10, 17, 23)}M-7 0a7 7 0 1 0 14 0a7 7 0 1 0 -14 0Z"/></g></g>`
+    + `<g transform="translate(69 22)"><g fill="#bbb" stroke="#666" stroke-width="1.5" fill-rule="evenodd">${turn(-360, '2.8s')}<path d="${gearPath(7, 12, 17)}M-5 0a5 5 0 1 0 10 0a5 5 0 1 0 -10 0Z"/></g></g></svg>`);
+  return (gearsSvg = f);
+};
+// No API puts a widget over the middle of an editor. The gears are an icon decoration on the middle visible line; the
+// `textDecoration` value carries extra CSS (the known way past the decoration options): `position: absolute` takes the
+// icon out of the text flow (an inline icon of this height makes the line taller and pushes its text), a margin in
+// viewport units moves it to about the centre of the left half (`left` has no effect on it, a percentage depends on the
+// line's text). Tried in Visual Studio Code 1.1xx on Linux X11, screenshot in .private/tmp/gears/.
+const gearsType = () => vscode.window.createTextEditorDecorationType({
+  before: { contentIconPath: vscode.Uri.file(gears()), width: '96px', height: '64px', textDecoration: 'none; position: absolute; margin: -26px 0 0 calc(15vw - 48px); pointer-events: none; z-index: 5' },
+});
+function placeGears(key) {
+  const mark = frozen.get(key);
+  if (!mark) return;
+  for (const ed of vscode.window.visibleTextEditors.filter((e) => e.document.uri.toString() === key)) {
+    const r = ed.visibleRanges[0];
+    const line = r ? Math.floor((r.start.line + r.end.line) / 2) : 0;
+    ed.setDecorations(mark, [new vscode.Range(line, 0, line, 0)]);
+  }
+}
 let spinner;
 // Read-only without a tab or a focus change: the left side is a document of our own file system provider, so while it
 // is frozen the provider's stat() reports FilePermission.Readonly and a change event makes VS Code read it again.
@@ -172,8 +196,9 @@ async function freeze(doc) {
     proposals.lock(doc.uri, true);
     const ed = vscode.window.visibleTextEditors.find((e) => e.document.uri.toString() === key);
     if (ed) {
-      mark = vscode.window.createTextEditorDecorationType({ gutterIconPath: vscode.Uri.file(hourglass()), gutterIconSize: 'contain' });
-      ed.setDecorations(FROZEN, [new vscode.Range(0, 0, Math.max(0, doc.lineCount - 1), 0)]); ed.setDecorations(mark, [new vscode.Range(0, 0, 0, 0)]);
+      mark = gearsType();
+      frozen.set(key, mark);
+      ed.setDecorations(FROZEN, [new vscode.Range(0, 0, Math.max(0, doc.lineCount - 1), 0)]); placeGears(key);
     }
   } catch (e) { log.warn(`${doc.uri.path}: freezing: ${e}`); }
   frozen.set(key, mark);
@@ -725,7 +750,10 @@ exports.activate = (ctx) => {
   }
   busyDir = box.busy();
   try { if (box.prepare(busyDir)) busyDir = undefined; } catch { busyDir = undefined; }
-  if (busyDir) { const t = setInterval(busyTick, 300); ctx.subscriptions.push({ dispose: () => clearInterval(t) }); }
+  if (busyDir) {
+    const t = setInterval(busyTick, 300); ctx.subscriptions.push({ dispose: () => clearInterval(t) });
+    ctx.subscriptions.push(vscode.window.onDidChangeTextEditorVisibleRanges((e) => placeGears(e.textEditor.document.uri.toString())));
+  }
   // A save with Ctrl+S on either side of a diff of two files is one line in the events file (mailbox.events): the
   // agent's review starts from it, as files.autoSave saves on its own too and the disk alone cannot tell them apart.
   // The left side takes the language of the right file, so another extension's keys (Ctrl+Shift+V of a Markdown

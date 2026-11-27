@@ -222,6 +222,7 @@ try:
             check('did not load it' in logs(u), 'right: the extension warns that Visual Studio Code did not load the file')
         check(done, 'two-file diff: the test inside Visual Studio Code finished')
         check('[error]' not in logs(u), 'two-file diff: no error in the extension log')
+        check('left side frozen' in logs(u) and '(not shown' not in logs(u), 'two-file diff: the gears were put on the frozen left side')
         for p in procs:
             stop(p)
         procs.clear()

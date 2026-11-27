@@ -29,7 +29,7 @@ Never use a shared temp directory (`/tmp`) for either: another user could read t
    mkdir -p "$(dirname "$P")" && cp "$F" "$P.new"   # … edit "$P.new" …
    mv "$P.new" "$P" && cksum < "$P" | cut -d' ' -f1   # the sum of your own write: its SAVE line is not the user's
    ```
-   **Freeze the left side while you compute** (so the user's save cannot overwrite the proposal with an "overwrite" warning): create a signal file for the file, wait for the extension's acknowledgement, build and write the proposal, delete the signal. The extension then saves any unsaved text on the left (so your next read sees it), makes the left side read-only, greys it with a turning hourglass, and writes `<ISO time> BUSY-ACK <the user's file>` to the events file; it undoes all of it when the signal is gone. A signal older than 10 minutes counts as dead (you crashed); with no diff open nothing acknowledges, so wait at most 5 s and go on:
+   **Freeze the left side while you compute** (so the user's save cannot overwrite the proposal with an "overwrite" warning): create a signal file for the file, wait for the extension's acknowledgement, build and write the proposal, delete the signal. The extension then saves any unsaved text on the left (so your next read sees it), makes the left side read-only, greys it with two turning gears, and writes `<ISO time> BUSY-ACK <the user's file>` to the events file; it undoes all of it when the signal is gone. A signal older than 10 minutes counts as dead (you crashed); with no diff open nothing acknowledges, so wait at most 5 s and go on:
    ```bash
    B="$D/duo-diff-edit-busy$F"; mkdir -p "$(dirname "$B")"
    n=$(grep -c " BUSY-ACK $F\$" "$D/duo-diff-edit-events/saves" 2>/dev/null)   # acknowledgements so far
