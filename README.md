@@ -9,7 +9,7 @@ tags: [vscode-extension, claude-code-plugin, diff, meld, ai-pair-writing]
 
 Write a file together with an AI agent without the agent ever touching your file.
 
-The diff shows **the agent's proposal on the left** and **your file on the right**, as in [Meld](https://meldmerge.org/), and both sides are editable. The agent writes only its proposal, a private copy; the left side updates the moment it does, without a reload prompt. You move blocks across either way:
+The diff shows **the agent's proposal on the left** and **your file on the right**, as in [Meld](https://meldmerge.org/), and the right side is yours to edit. The left side is read-only by default (setting `duoDiffEdit.proposalReadOnly`, default on; set it to `false` to type on the left as a working surface): you take or put blocks with the arrows and Copy Block Left / Right, which write it regardless. The agent writes only its proposal, a private copy; the left side updates the moment it does, without a reload prompt. You move blocks across either way:
 
 | To                                                                                    | Mouse                                                       | Keys (macOS)                           |
 |---------------------------------------------------------------------------------------|-------------------------------------------------------------|----------------------------------------|

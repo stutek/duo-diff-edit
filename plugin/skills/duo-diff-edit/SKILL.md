@@ -5,7 +5,7 @@ description: Edit a file together with the user in Visual Studio Code, as in Mel
 
 # Duo Diff Edit
 
-The user and you edit the same file. The diff shows **your proposal on the left** and **the user's file on the right**, both editable. You never write the user's file: you write only the proposal, and the left side updates at once. The user takes a block of yours with the gutter arrow → or **Copy Block Right** (Alt+→), and puts their own text into your proposal with **Copy Block Left** (Alt+←); Alt+↑ and Alt+↓ go from block to block, and with Shift the same keys work word by word, so the user can take one changed word of a long line and leave the rest (keys: the README's table). In a git repository the user can also stage their own text (**Stage mine**, **Stage file**), never your proposal. Many users also write on the left, as a working surface, and take the whole side over to the right.
+The user and you edit the same file. The diff shows **your proposal on the left** and **the user's file on the right**; the right is editable, the left is read-only by default (extension setting `duoDiffEdit.proposalReadOnly`; the arrows and Copy Block commands still write it). You never write the user's file: you write only the proposal, and the left side updates at once. The user takes a block of yours with the gutter arrow → or **Copy Block Right** (Alt+→), and puts their own text into your proposal with **Copy Block Left** (Alt+←); Alt+↑ and Alt+↓ go from block to block, and with Shift the same keys work word by word, so the user can take one changed word of a long line and leave the rest (keys: the README's table). In a git repository the user can also stage their own text (**Stage mine**, **Stage file**), never your proposal. A user who turned the setting off also writes on the left, as a working surface, and takes the whole side over to the right.
 
 Requires the Duo Diff Edit extension for Visual Studio Code (https://github.com/stutek/duo-diff-edit); no git. Run the shell commands below in bash (on Windows: Git Bash, which Claude Code uses).
 
@@ -39,7 +39,7 @@ Never use a shared temp directory (`/tmp`) for either: another user could read t
    mv "$P.new" "$P"; rm -f "$B"                                            # write the proposal, then release the left side
    ```
    Always delete the signal, also when the round fails (`trap 'rm -f "$B"' EXIT` in a script). Without the extension's new version nothing acknowledges and nothing freezes: the loop ends after 5 s and the old rule below still applies.
-   Do not write while the user works on the left: wait until their last `SAVE left` is at least 5 s old. A failed edit ("modified since read") is the right brake: read again and merge.
+   With the left read-only there is no work on it to wait for. Where the user turned that off, do not write while they work on the left: wait until their last `SAVE left` is at least 5 s old. A failed edit ("modified since read") is the right brake: read again and merge.
 3. **The user** takes blocks (→), puts their text into your proposal (←), writes on either side and saves; Visual Studio Code may save on its own every second (`files.autoSave`).
 4. **Commit** only when the user asks, and only the user's file; your proposal is never committed. At the end delete it (`rm -f "$P"`) and stop the watcher.
 

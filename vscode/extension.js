@@ -90,6 +90,10 @@ const closeRestored = () => {
 // which a full fs.inotify.max_user_instances would deny); on a change Visual Studio Code reloads the side unless it
 // has unsaved edits, and saving with a newer file on disk shows its usual conflict choice.
 const SCHEME = 'duo-diff-edit-proposal';
+// duoDiffEdit.proposalReadOnly (default true): the left side is the agent's, the user types only on the right. The
+// provider's stat() reports Readonly (as for the BUSY freeze, which only adds to it: thawing leaves it read-only);
+// the copy commands still write the left through a workspace edit, which ignores read-only.
+const proposalReadOnly = () => vscode.workspace.getConfiguration('duoDiffEdit').get('proposalReadOnly', true);
 class Proposals {
   constructor(dir) {
     this.dir = dir;
@@ -124,9 +128,12 @@ class Proposals {
     return this.io(uri, (f) => {
       const s = fs.statSync(f);
       const st = { type: vscode.FileType.File, ctime: s.ctimeMs, mtime: s.mtimeMs, size: s.size };
-      if (this.locked.has(uri.toString())) st.permissions = vscode.FilePermission.Readonly;
+      if (this.locked.has(uri.toString()) || proposalReadOnly()) st.permissions = vscode.FilePermission.Readonly;
       return st;
     });
+  }
+  refresh() {   // the setting changed: every open proposal reads its stat (and read-only state) again
+    this.emitter.fire(vscode.workspace.textDocuments.filter((d) => d.uri.scheme === SCHEME).map((d) => ({ type: vscode.FileChangeType.Changed, uri: d.uri })));
   }
   lock(uri, on) {   // frozen: stat() says Readonly; the change event makes VS Code read the stat (and the read-only state) again
     this.locked[on ? 'add' : 'delete'](uri.toString());
@@ -768,6 +775,7 @@ exports.activate = (ctx) => {
   try { proposalsRefused = box.prepare(dir); } catch (e) { proposalsRefused = String(e); }
   if (!proposalsRefused) {
     proposals = new Proposals(dir);
+    ctx.subscriptions.push(vscode.workspace.onDidChangeConfiguration((e) => { if (e.affectsConfiguration('duoDiffEdit.proposalReadOnly')) proposals.refresh(); }));
     ctx.subscriptions.push(proposals, vscode.workspace.registerFileSystemProvider(SCHEME, proposals, { isCaseSensitive: process.platform === 'linux' }));
   }
   busyDir = box.busy();

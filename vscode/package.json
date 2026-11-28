@@ -3,7 +3,7 @@
   "publisher": "stutek",
   "displayName": "Duo Diff Edit",
   "description": "Write together with an AI agent, as in Meld: the agent's proposal on the left, your file on the right, blocks copied across either way.",
-  "version": "0.2.12",
+  "version": "0.2.13",
   "license": "MIT",
   "repository": {
     "type": "git",
@@ -35,6 +35,16 @@
     "virtualWorkspaces": false
   },
   "contributes": {
+    "configuration": {
+      "title": "Duo Diff Edit",
+      "properties": {
+        "duoDiffEdit.proposalReadOnly": {
+          "type": "boolean",
+          "default": true,
+          "description": "Keep the left side of a two-file diff (the agent's proposal) read-only, so you write only on the right. The arrows and Copy Block Left / Right still work, and the agent's writes still show. Turn off to use the left side as a working surface."
+        }
+      }
+    },
     "commands": [
       {
         "command": "duoDiffEdit.openPair",

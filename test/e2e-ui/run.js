@@ -50,6 +50,9 @@ exports.run = async () => {
       { viewColumn: vscode.ViewColumn.One, preview: false });
     const main = vscode.window.tabGroups.activeTabGroup;
 
+    // the older checks type on the left side: the setting is off until the block of its own
+    await vscode.workspace.getConfiguration('duoDiffEdit').update('proposalReadOnly', false, vscode.ConfigurationTarget.Global);
+
     // the agent asks for the diff (as a 📖 click does)
     fs.mkdirSync(box, { recursive: true, mode: 0o700 });
     fs.writeFileSync(path.join(box, `${Date.now()}`), `pair ${file}\n`);
@@ -109,6 +112,52 @@ exports.run = async () => {
       fs.rmSync(signal);
       fs.writeFileSync(proposal, proposed);   // the proposal as before
       check(await until(() => left.getText() === proposed && !left.isDirty, 5000), 'busy: the proposal is back for the next checks');
+    }
+
+    // duoDiffEdit.proposalReadOnly: the left side refuses typing, the agent's writes and both copy directions still work,
+    // and the end of a BUSY freeze leaves it read-only
+    {
+      const xdg = process.env.XDG_RUNTIME_DIR;
+      const signal = path.join(xdg, 'duo-diff-edit-busy', file.replace(/^\/+/, ''));
+      const saves = path.join(xdg, 'duo-diff-edit-events', 'saves');
+      const acks = () => (fs.existsSync(saves) ? fs.readFileSync(saves, 'utf8').split('\n').filter((l) => l.includes(` BUSY-ACK ${file}`)).length : 0);
+      const cfg = vscode.workspace.getConfiguration('duoDiffEdit');
+      await cfg.update('proposalReadOnly', true, vscode.ConfigurationTarget.Global);
+      await wait(1500);
+      const refuses = async (what) => {
+        await cursorOn('left', 0);
+        const before = left.getText();
+        await vscode.commands.executeCommand('type', { text: 'lost ' });
+        await wait(300);
+        check(left.getText() === before && !left.isDirty, `readonly: ${what}: typing on the left changes nothing`);
+      };
+      await refuses('with the setting on');
+      const agent = proposed.replace('first line', 'first line, agent');
+      fs.writeFileSync(proposal, agent);
+      check(await until(() => left.getText() === agent, 5000), 'readonly: the agent\'s write to the proposal file still reloads the left side');
+      const n = acks();
+      fs.mkdirSync(path.dirname(signal), { recursive: true, mode: 0o700 });
+      fs.writeFileSync(signal, '');
+      check(await until(() => acks() > n, 5000), 'readonly: a BUSY signal is still acknowledged');
+      fs.rmSync(signal);
+      await wait(1500);
+      await refuses('after the BUSY freeze ended');
+      await cursorOn('right', 1);
+      await vscode.commands.executeCommand('duoDiffEdit.copyRight');
+      check(await until(() => right.getText().includes('second line, proposed'), 3000), 'readonly: Copy Block Right (→) still writes the user\'s file');
+      await cursorOn('right', 3);
+      await vscode.commands.executeCommand('duoDiffEdit.copyLeft');
+      check(await until(() => !left.getText().includes('fourth line, proposed'), 3000), 'readonly: Copy Block Left (←) still writes the proposal');
+      // back to the state the next checks expect
+      await cfg.update('proposalReadOnly', false, vscode.ConfigurationTarget.Global);
+      await wait(1500);
+      const back = new vscode.WorkspaceEdit();
+      back.replace(right.uri, new vscode.Range(0, 0, right.lineCount, 0), start);
+      await vscode.workspace.applyEdit(back);
+      await right.save();
+      await left.save();
+      fs.writeFileSync(proposal, proposed);
+      check(await until(() => left.getText() === proposed && !left.isDirty && right.getText() === start, 5000), 'readonly: the state for the next checks is back');
     }
 
     // the user takes the first proposal (Copy Block Right, cursor on the right)
