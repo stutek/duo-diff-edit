@@ -3,7 +3,7 @@
   "publisher": "stutek",
   "displayName": "Duo Diff Edit",
   "description": "Write together with an AI agent, as in Meld: the agent's proposal on the left, your file on the right, blocks copied across either way.",
-  "version": "0.2.13",
+  "version": "0.2.14",
   "license": "MIT",
   "repository": {
     "type": "git",
@@ -128,6 +128,11 @@
         "title": "Stage File (Your Whole Text)",
         "category": "Duo Diff Edit",
         "icon": "$(check-all)"
+      },
+      {
+        "command": "duoDiffEdit.save",
+        "title": "Save (Tell the Agent)",
+        "category": "Duo Diff Edit"
       },
       {
         "command": "duoDiffEdit.undo",
@@ -261,6 +266,10 @@
           "when": "duoDiffEdit.twoFiles && duoDiffEdit.inGit"
         },
         {
+          "command": "duoDiffEdit.save",
+          "when": "false"
+        },
+        {
           "command": "duoDiffEdit.undo",
           "when": "duoDiffEdit.twoFiles"
         },
@@ -287,6 +296,12 @@
       ]
     },
     "keybindings": [
+      {
+        "command": "duoDiffEdit.save",
+        "key": "ctrl+s",
+        "mac": "cmd+s",
+        "when": "duoDiffEdit.twoFiles && isInDiffEditor"
+      },
       {
         "command": "duoDiffEdit.copyLeft",
         "key": "alt+left",

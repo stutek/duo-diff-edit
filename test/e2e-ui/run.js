@@ -176,8 +176,18 @@ exports.run = async () => {
     await left.save();
     check(await until(() => fs.readFileSync(proposal, 'utf8') === right.getText(), 3000), 'left: saving writes the proposal file');
     const saves = path.join(process.env.XDG_RUNTIME_DIR, 'duo-diff-edit-events', 'saves');
-    check(await until(() => / SAVE manual left /.test(fs.readFileSync(saves, 'utf8')) && fs.readFileSync(saves, 'utf8').trimEnd().endsWith(` left ${file}`), 3000),
-      'events: a save by the user (not files.autoSave) on the left is one line, with the user\'s file');
+    await new Promise((r) => setTimeout(r, 1500));
+    const savesText = () => (fs.existsSync(saves) ? fs.readFileSync(saves, 'utf8') : '');
+    check(!/ SAVE manual /.test(savesText()),
+      'events: a save() by code (any extension\'s, reported to onWillSave as Manual) is no SAVE manual line');
+    await cursorOn('left', 1);
+    await vscode.commands.executeCommand('duoDiffEdit.save');
+    check(await until(() => savesText().trimEnd().endsWith(` left ${file}`) && / SAVE manual left /.test(savesText()), 3000),
+      'events: Ctrl+S (the command of its key) on the left is one line, with the user\'s file');
+    await cursorOn('right', 1);
+    await vscode.commands.executeCommand('duoDiffEdit.save');
+    check(await until(() => savesText().trimEnd().endsWith(` right ${file}`), 3000),
+      'events: Ctrl+S on the right is a line with right');
 
     // the built-in Revert Block (the gutter arrow →) works on this diff too
     fs.writeFileSync(proposal, right.getText().replace('third line', 'third line, proposed'));
@@ -500,7 +510,7 @@ exports.run = async () => {
     // the keys, as Meld's (Visual Studio Code on a display without a window manager has no key focus to press them)
     const keys = Object.fromEntries(vscode.extensions.getExtension('stutek.duo-diff-edit').packageJSON.contributes.keybindings
       .map((k) => [k.key, k.command.replace('duoDiffEdit.', '')]));
-    const want = { 'alt+left': 'copyLeft', 'alt+right': 'copyRight', 'ctrl+z': 'undo', 'ctrl+shift+z': 'redo', 'ctrl+y': 'redo', 'alt+up': 'previousBlock', 'alt+down': 'nextBlock',
+    const want = { 'ctrl+s': 'save', 'alt+left': 'copyLeft', 'alt+right': 'copyRight', 'ctrl+z': 'undo', 'ctrl+shift+z': 'redo', 'ctrl+y': 'redo', 'alt+up': 'previousBlock', 'alt+down': 'nextBlock',
       'shift+alt+left': 'copyWordsLeft', 'shift+alt+right': 'copyWordsRight', 'shift+alt+up': 'previousWords', 'shift+alt+down': 'nextWords' };
     check(JSON.stringify(keys) === JSON.stringify(want), `keys: ${JSON.stringify(keys)}`);
   } catch (e) {

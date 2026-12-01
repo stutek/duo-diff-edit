@@ -802,14 +802,18 @@ exports.activate = (ctx) => {
   try { eventsRefused = box.prepare(eventsDir); } catch (e) { eventsRefused = String(e); }
   if (!eventsRefused) {
     eventsFile = path.join(eventsDir, 'saves');
-    ctx.subscriptions.push(vscode.workspace.onWillSaveTextDocument((e) => {
-      if (e.reason !== vscode.TextDocumentSaveReason.Manual) return;
-      const key = e.document.uri.toString();
-      const t = vscode.window.tabGroups.all.flatMap((g) => g.tabs)
-        .find((x) => twoFiles(x.input) && (x.input.original.toString() === key || x.input.modified.toString() === key));
-      if (t) emit(`SAVE manual ${t.input.original.toString() === key ? 'left' : 'right'}`, t.input.modified.fsPath);
-    }));
   }
+  // Only the user's own key is an intent: Ctrl+S (⌘S) in a diff of two files runs this command, which does the built-in
+  // save and then writes the line (after it, so the agent finds the file saved). onWillSaveTextDocument cannot tell:
+  // VS Code reports every save() of an extension as TextDocumentSaveReason.Manual (the workbench's $trySaveDocument saves
+  // with reason EXPLICIT by default, which the extension host maps to Manual), files.autoSave as AfterDelay. File → Save
+  // does not go through the key and writes no line. Registered even when the events file is refused: the key must save.
+  ctx.subscriptions.push(vscode.commands.registerCommand('duoDiffEdit.save', async () => {
+    const ed = vscode.window.activeTextEditor, d = ed && diffOf(ed);
+    const side = d && (d.original.toString() === ed.document.uri.toString() ? 'left' : 'right');
+    await vscode.commands.executeCommand('workbench.action.files.save');
+    if (d) emit(`SAVE manual ${side}`, d.modified.fsPath);
+  }));
   // agreed, unstaged lines follow both sides, the visible editors and the index (the git extension's state)
   ctx.subscriptions.push(vscode.workspace.onDidChangeTextDocument((e) => { if ([...agreedOf.keys()].includes(e.document.uri.fsPath) || e.document.uri.scheme === SCHEME) refreshAgreed(); }),
     vscode.window.onDidChangeVisibleTextEditors(refreshAgreed), AGREED,

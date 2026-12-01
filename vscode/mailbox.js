@@ -35,7 +35,7 @@ const location = (env = process.env, home = os.homedir()) => path.join(base(env,
 const proposals = (env = process.env, home = os.homedir()) => path.join(base(env, home), 'duo-diff-edit-proposals');
 // What the user did that the files on disk do not tell, one line per event, appended to <dir>/saves by every window,
 // the path of the user's file last, as it may hold spaces:
-//   <ISO time> SAVE manual left|right <file>   a save with Ctrl+S (files.autoSave saves on its own as well)
+//   <ISO time> SAVE manual left|right <file>   a Ctrl+S in the diff (the extension's own key; not autoSave, not a save() of code)
 //   <ISO time> ACCEPT <first>-<last> <file>    Accept Suggestion: the proposal's block taken, lines of the user's file
 //   <ISO time> PREFER <first>-<last> <file>    Prefer Mine: the user's block put into the proposal, so the agent rethinks it
 //   <ISO time> STAGE <first>-<last> <file>     Stage agreed lines: lines alike on both sides put into the git index
