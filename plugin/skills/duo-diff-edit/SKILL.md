@@ -45,22 +45,26 @@ Never use a shared temp directory (`/tmp`) for either: another user could read t
 
 ## Review on save
 
-A watcher wakes you (run it as a background or monitored command); it prints one line when a side has not changed for 3 s, so autosave while typing gives one line, not one per second:
+Wake on the user's own Ctrl+S (⌘S), never on autosave: with `files.autoSave` every typing pause writes the file, so a disk watcher wakes you mid-sentence. After the file is saved, the extension writes `<ISO time> SAVE manual left|right <the user's file>` to `$D/duo-diff-edit-events/saves` (File → Save and saves by other extensions or autoSave write nothing: VS Code reports them like a Ctrl+S, so only the key is trusted). The same file has `<ISO time> PREFER <first>-<last> <file>` when the user puts their own text into your proposal (**Prefer mine**) and `<ISO time> ACCEPT <first>-<last> <file>` when they take your block (**Accept suggestion**). Only `SAVE manual` and `PREFER` lines wake you; autosave, `ACCEPT` and pauses never start a round or a new proposal, so the left side does not move while the user works. Wait with a command that exits at its first event line, and re-arm it after each round (in Claude Code a background command notifies only when it exits; or use the Monitor tool, where each stdout line is an event and `-m1` is not needed):
 
 ```bash
-s() { cksum < "$1" 2>/dev/null | cut -d' ' -f1; }
-el=$(s "$P"); er=$(s "$F"); cl=$el; cr=$er; tl=0; tr=0
+grep -m1 -E " (SAVE manual (left|right)|PREFER [0-9]+-[0-9]+) " < <(tail -n0 -F "$D/duo-diff-edit-events/saves" | grep --line-buffered -F " $F")
+```
+
+- `SAVE manual right`: the user's file changed (blocks taken, their own text). Read the lines `ACCEPT` and `PREFER` since your last round from the file, judge the change against the project's own criteria, then propose the next round (step 2). `SAVE manual left`: the user kept work on your proposal: keep it, and build the next round on it.
+- `PREFER`: rethink that block: propose something better, or say plainly why yours is, and otherwise let theirs stand.
+- **Fallback, only for an extension too old to write `SAVE manual`** (no such line ever appears in the events file): a watcher prints one line when a side has not changed for 3 s (it cannot tell a deliberate save from autosave, so review sparingly). Skip `SAVE left` with the sum of your own write:
+
+```bash
+s() { cksum 2>/dev/null | cut -d' ' -f1; }
+el=$(s < "$P"); er=$(s < "$F"); cl=$el; cr=$er; tl=0; tr=0
 while sleep 1; do
-  n=$(s "$P"); if [ "$n" != "$cl" ]; then cl=$n; tl=0; else tl=$((tl+1)); fi
+  n=$(s < "$P"); if [ "$n" != "$cl" ]; then cl=$n; tl=0; else tl=$((tl+1)); fi
   if [ "$cl" != "$el" ] && [ $tl -ge 3 ]; then echo "SAVE left $cl"; el=$cl; fi
-  n=$(s "$F"); if [ "$n" != "$cr" ]; then cr=$n; tr=0; else tr=$((tr+1)); fi
+  n=$(s < "$F"); if [ "$n" != "$cr" ]; then cr=$n; tr=0; else tr=$((tr+1)); fi
   if [ "$cr" != "$er" ] && [ $tr -ge 3 ]; then echo "SAVE right $cr"; er=$cr; fi
 done
 ```
-
-- `SAVE left` with the sum of your own write: skip it. Any other `SAVE left` is the user's work on your proposal: keep it, and build the next round on it.
-- `SAVE right`: the user's file changed (blocks taken, their own text). Judge the change against the project's own criteria, then propose the next round (step 2).
-- **Ctrl+S:** with `files.autoSave` the disk cannot tell a save the user meant from one Visual Studio Code made. The extension writes each Ctrl+S (⌘S) the user presses in the diff, after the file is saved (File → Save and saves by other extensions or autoSave write nothing: VS Code reports them like a Ctrl+S, so only the key is trusted), on a side of the diff as a line `<ISO time> SAVE manual left|right <the user's file>` to `$D/duo-diff-edit-events/saves`; follow it with `tail -n0 -F "$D/duo-diff-edit-events/saves"` next to the watcher and take such a line as "done, review now", without waiting. The same file has `<ISO time> ACCEPT <first>-<last> <file>` when the user takes your block (**Accept suggestion**) and `<ISO time> PREFER <first>-<last> <file>` when they put their own into your proposal (**Prefer mine**), lines of their file: for PREFER, rethink that block: propose something better, or say plainly why yours is, and otherwise let theirs stand. `ACCEPT` and `PREFER` do not wake you (filter the tail to `SAVE manual`): read them from the file at the next save, which includes them.
 - **Learn:** compare what the user took, rewrote or left with your last proposal for the same place. When they rewrite the same kind of proposal a second time, record it as a rule or preference in the project's rules file and say so in your answer.
 
 ## Index mode (git)
