@@ -24,7 +24,7 @@ Never use a shared temp directory (`/tmp`) for either: another user could read t
    ```bash
    mkdir -p "$D/duo-diff-edit" && echo "pair $F" > "$D/duo-diff-edit/$(date +%s)-$$-$RANDOM"
    ```
-2. **Propose.** Write the whole proposal anew each round: the user's latest file plus your proposals they have not taken yet. Keep the file's line breaks (one paragraph per line stays one line), so the diff marks only what you changed; write to a copy and move it into place, so the side never shows a half-written file:
+2. **Propose.** Write the whole proposal anew each round: the user's latest file plus your proposals they have not taken yet. Where the user has since edited lines that hold one of your untaken blocks (a table row, a paragraph), start that block from their new text and apply only your own change again: carrying your old block over whole would undo their edit once they take it. Keep the file's line breaks (one paragraph per line stays one line), so the diff marks only what you changed; write to a copy and move it into place, so the side never shows a half-written file:
    ```bash
    mkdir -p "$(dirname "$P")" && cp "$F" "$P.new"   # … edit "$P.new" …
    mv "$P.new" "$P" && cksum < "$P" | cut -d' ' -f1   # the sum of your own write: its SAVE line is not the user's
