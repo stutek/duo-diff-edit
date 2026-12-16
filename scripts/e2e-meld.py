@@ -171,10 +171,10 @@ def run_tests() -> int:
                 check(all(wraps), f"word wrap: ON by default after realize on all 3 panes ({wraps})")
                 lnums = [tab.textview[i].get_show_line_numbers() for i in range(3)]
                 check(all(lnums), f"line numbers: ON by default on all 3 panes ({lnums})")
-                lm_widths = [w.get_size_request().width for w in tab.linkmap]
-                ag_widths = [w.get_size_request().width for w in tab.actiongutter]
-                check(all(w == duo_meld.LINKMAP_WIDTH for w in lm_widths), f"narrow dividers: LinkMap width={lm_widths}")
-                check(all(w == duo_meld.ACTIONGUTTER_WIDTH for w in ag_widths), f"narrow dividers: ActionGutter width={ag_widths}")
+                lm_widths = [w.get_allocation().width for w in tab.linkmap[:tab.num_panes - 1]]
+                ag_widths = [w.get_allocation().width for w in tab.actiongutter[:(tab.num_panes - 1) * 2]]
+                check(all(w == duo_meld.LINKMAP_WIDTH for w in lm_widths), f"narrow dividers: allocated LinkMap width={lm_widths}")
+                check(all(w == duo_meld.ACTIONGUTTER_WIDTH for w in ag_widths), f"narrow dividers: allocated ActionGutter width={ag_widths}")
                 check(tab.props.lock_scrolling is False, "scroll sync: panes synchronized by default (Meld lock_scrolling=False)")
 
                 # 3. Silent reload of Left pane preserves Working cursor and shows no reload banner

@@ -44,8 +44,8 @@ import preview as md_preview  # noqa: E402
 
 APP_ID = "io.github.stutek.DuoDiffEdit"
 APP_NAME = "Duo Diff Edit"
-LINKMAP_WIDTH = 18       # Meld default is 50 px
-ACTIONGUTTER_WIDTH = 16  # Meld default is 20 px
+LINKMAP_WIDTH = 8        # Meld default is 50 px
+ACTIONGUTTER_WIDTH = 13  # Meld default is 20 px (with 12 px arrow icons)
 
 # Set Wayland app_id / X11 WM_CLASS immediately before any GTK/GDK display init
 GLib.set_prgname(APP_ID)
@@ -260,13 +260,21 @@ def build_classes():
     """Import Meld UI classes after bootstrap_meld() and return (DuoApp, DuoWindowController, DuoDiffController)."""
     bootstrap_meld()
 
+    from meld.actiongutter import ActionIcons
     from meld.filediff import FileDiff
     from meld.meldapp import MeldApp
     from meld.meldwindow import MeldWindow
 
+    # Scale chunk arrows to 12 px so narrower 13 px action gutters fit them without clipping
+    ActionIcons.pixbuf_height = 12
+    ActionIcons.icon_cache.clear()
+
     DUO_CSS = b"""
     textview.duo-busy, textview.duo-busy text {
         opacity: 0.55;
+    }
+    .meld-actionbar > revealer > box {
+        padding: 3px 0px;
     }
     """
 
@@ -350,11 +358,14 @@ def build_classes():
                     tv.connect("paste-clipboard", self._on_guarded_clipboard, i)
                     tv.connect("cut-clipboard", self._on_guarded_clipboard, i)
 
-            # Narrow Meld's grey dividers (LinkMap 50->18 px, ActionGutter 20->16 px) for more editor width
+            # Narrow Meld's grey dividers (LinkMap 50->8 px, ActionGutter 20->13 px) and use
+            # overlay scrollbars so grey strips between editors drop from ~104 px to 34 px each.
             for lm_widget in getattr(doc, "linkmap", ()):
                 lm_widget.set_size_request(LINKMAP_WIDTH, -1)
             for gutter in getattr(doc, "actiongutter", ()):
                 gutter.set_size_request(ACTIONGUTTER_WIDTH, -1)
+            for sw in getattr(doc, "scrolledwindow", ())[:doc.num_panes]:
+                sw.set_overlay_scrolling(True)
 
             # Hook Working pane edits and scroll for the synced Markdown Preview window
             doc.textbuffer[self.pane_working].connect("changed", self._on_working_buffer_changed)
