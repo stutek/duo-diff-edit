@@ -212,6 +212,28 @@ class ProtocolTest(unittest.TestCase):
         full = md_preview.build_preview_html(html, "Test")
         self.assertIn("__duoScrollToLine", full)
         self.assertIn("__duoUpdateBody", full)
+        self.assertIn("margin: 0 auto;", full)
+        self.assertIn("table-layout: fixed;", full)
+        self.assertIn("<colgroup>", html)
+
+        # Balanced column calculation: compact numeric col + sqrt-weighted prose, ignoring hidden URLs
+        tbl_md = (
+            "| # | Short | Long column with hidden link |\n"
+            "| --: | --- | --- |\n"
+            "| 1 | Brief | Detailed explanation with a [vir](https://example.com/very/long/url/that/must/not/skew/column/widths/at/all) |\n"
+            "| 2 | Brief | Another detailed row describing trade-offs and risks |\n"
+        )
+        tbl_html = md_preview.render_markdown_body(tbl_md)
+        self.assertIn("<colgroup>", tbl_html)
+        widths = md_preview.compute_table_col_widths([
+            ["#", "Short", "Long column"],
+            ["1", "Brief", "Detailed explanation with a (vir)"],
+            ["2", "Brief", "Another detailed row describing trade-offs and risks"],
+        ])
+        self.assertEqual(len(widths), 3)
+        self.assertAlmostEqual(sum(widths), 100.0, places=1)
+        self.assertLessEqual(widths[0], 6.0)      # '#' stays compact
+        self.assertGreater(widths[2], widths[1])  # prose column wider than short column
 
     def test_table_padding_adjustment(self):
         # Exact regression from line 24: inserting ", odobrila Albina" (+17 chars) shrinks

@@ -8,10 +8,11 @@ from __future__ import annotations
 
 import html as html_lib
 import json
+import math
 import os
 import pathlib
 import re
-from typing import Callable, Optional, Tuple
+from typing import Callable, List, Optional, Tuple
 
 _FRONTMATTER_RE = re.compile(r"\A---\r?\n.*?\r?\n---(?:\r?\n|\Z)", re.DOTALL)
 
@@ -40,6 +41,146 @@ def strip_frontmatter(md_text: str) -> Tuple[str, int]:
     return md_text[m.end():], offset
 
 
+def compute_table_col_widths(rows: List[List[str]]) -> List[float]:
+    """Compute balanced percentage widths for a Markdown table from visible cell texts.
+
+    Short/numeric columns (e.g. '#', '1'..'6') stay compact; prose columns share the
+    remaining width via square-root weighting of (0.6*avg + 0.4*max) visible length so
+    neither a single outlier row nor hidden Markdown URLs distort column proportions.
+    """
+    if not rows:
+        return []
+    ncols = max((len(r) for r in rows), default=0)
+    if ncols <= 0:
+        return []
+    if ncols == 1:
+        return [100.0]
+
+    padded = [r + [""] * (ncols - len(r)) for r in rows]
+    compact: dict[int, float] = {}
+    scores: dict[int, float] = {}
+
+    for c in range(ncols):
+        cells = [r[c].strip() for r in padded]
+        body = cells[1:] if len(cells) > 1 else cells
+        lengths = [len(x) for x in cells]
+        body_lens = [len(x) for x in body if x] or lengths
+        max_len = max(lengths) if lengths else 0
+        avg_len = sum(body_lens) / max(1, len(body_lens))
+        longest_word = 0
+        for x in cells:
+            for part in re.split(r"\s+", x):
+                if part:
+                    longest_word = max(longest_word, len(part))
+        longest_word = min(longest_word, 22)
+
+        if ncols >= 3 and max_len <= 6:
+            compact[c] = round(max(4.0, min(9.0, (max_len + 2.5) * 1.15)), 1)
+        else:
+            eff = 0.6 * avg_len + 0.4 * max_len
+            scores[c] = max(math.sqrt(max(eff, 4.0)), longest_word * 0.42)
+
+    if not scores:
+        # All columns are compact: distribute proportionally to compact estimates
+        total_c = sum(compact.values()) or float(ncols)
+        widths = [round(100.0 * compact[c] / total_c, 1) for c in range(ncols)]
+    else:
+        compact_total = sum(compact.values())
+        if compact_total > 45.0:
+            scale = 45.0 / compact_total
+            compact = {c: round(v * scale, 1) for c, v in compact.items()}
+            compact_total = sum(compact.values())
+        remaining = max(10.0, 100.0 - compact_total)
+        score_sum = sum(scores.values()) or 1.0
+        raw = {c: remaining * (scores[c] / score_sum) for c in scores}
+
+        # Prevent any prose column from collapsing below a readable floor
+        floor = min(10.0, remaining / len(scores))
+        clamped = {c: max(floor, v) for c, v in raw.items()}
+        clamped_sum = sum(clamped.values()) or 1.0
+        prose = {c: remaining * (v / clamped_sum) for c, v in clamped.items()}
+        widths = [round(compact[c] if c in compact else prose[c], 1) for c in range(ncols)]
+
+    # Adjust widest column so total sums to exactly 100.0%
+    diff = round(100.0 - sum(widths), 1)
+    if diff != 0.0:
+        widest = max(range(ncols), key=lambda i: widths[i])
+        widths[widest] = round(widths[widest] + diff, 1)
+    return widths
+
+
+def _visible_inline_text(tok) -> str:
+    children = getattr(tok, "children", None)
+    if not children:
+        return tok.content or ""
+    parts: List[str] = []
+    for ch in children:
+        if ch.type in ("text", "code_inline"):
+            parts.append(ch.content or "")
+        elif ch.type in ("softbreak", "hardbreak"):
+            parts.append(" ")
+        elif ch.type == "html_inline" and re.match(r"<\s*br\b", ch.content or "", re.IGNORECASE):
+            parts.append(" ")
+    return "".join(parts)
+
+
+def _inject_balanced_colgroups(tokens) -> list:
+    from markdown_it.token import Token
+
+    out = []
+    i = 0
+    n = len(tokens)
+    while i < n:
+        tok = tokens[i]
+        if tok.type != "table_open":
+            out.append(tok)
+            i += 1
+            continue
+
+        # Collect entire table slice [i .. end]
+        depth = 0
+        j = i
+        rows: List[List[str]] = []
+        cur_row: Optional[List[str]] = None
+        in_cell = False
+        cell_buf: List[str] = []
+        while j < n:
+            t = tokens[j]
+            if t.type == "table_open":
+                depth += 1
+            elif t.type == "table_close":
+                depth -= 1
+                if depth == 0:
+                    break
+            elif depth == 1:
+                if t.type == "tr_open":
+                    cur_row = []
+                elif t.type == "tr_close" and cur_row is not None:
+                    rows.append(cur_row)
+                    cur_row = None
+                elif t.type in ("th_open", "td_open"):
+                    in_cell = True
+                    cell_buf = []
+                elif t.type in ("th_close", "td_close") and in_cell:
+                    in_cell = False
+                    if cur_row is not None:
+                        cur_row.append("".join(cell_buf))
+                elif in_cell and t.type == "inline":
+                    cell_buf.append(_visible_inline_text(t))
+            j += 1
+
+        out.append(tok)
+        widths = compute_table_col_widths(rows)
+        if widths:
+            cg = Token("html_block", "", 0)
+            cols = "".join(f'<col style="width:{w:.1f}%">' for w in widths)
+            cg.content = f"<colgroup>{cols}</colgroup>\n"
+            out.append(cg)
+        out.extend(tokens[i + 1 : j + 1])
+        i = j + 1
+    return out
+
+
 def render_markdown_body(md_text: str) -> str:
     """Render Markdown to HTML fragment with `data-line="<0-based source line>"` on blocks."""
     body_md, offset = strip_frontmatter(md_text)
@@ -51,6 +192,7 @@ def render_markdown_body(md_text: str) -> str:
         for tok in tokens:
             if tok.map and tok.type in _BLOCK_MAP_TYPES:
                 tok.attrSet("data-line", str(tok.map[0] + offset))
+        tokens = _inject_balanced_colgroups(tokens)
         return md.renderer.render(tokens, md.options, {})
     except ImportError:
         try:
@@ -69,8 +211,13 @@ body {
   color: #1f2937;
   background: #ffffff;
   margin: 0;
-  padding: 24px 32px 60vh 32px;
-  max-width: 960px;
+  padding: 0;
+}
+main#duo-root {
+  box-sizing: border-box;
+  max-width: 1120px;
+  margin: 0 auto;
+  padding: 28px 36px 60vh 36px;
 }
 h1, h2, h3, h4 {
   color: #111827;
@@ -106,17 +253,21 @@ blockquote {
 }
 table {
   border-collapse: collapse;
+  table-layout: fixed;
   width: 100%;
-  margin: 1em 0;
+  margin: 1.2em auto;
   font-size: 0.92em;
 }
 th, td {
   border: 1px solid #d1d5db;
-  padding: 6px 10px;
+  padding: 7px 10px;
   text-align: left;
   vertical-align: top;
+  overflow-wrap: break-word;
+  word-wrap: break-word;
 }
 th { background: #f3f4f6; font-weight: 600; }
+td a, td code { overflow-wrap: anywhere; }
 tr:nth-child(even) td { background: #fafafa; }
 img { max-width: 100%; height: auto; }
 hr { border: 0; border-top: 1px solid #e5e7eb; margin: 1.5em 0; }
@@ -244,7 +395,7 @@ def create_preview_window(
 
             self.window = Gtk.Window(type=Gtk.WindowType.TOPLEVEL)
             self.window.set_application(app)
-            self.window.set_default_size(820, 960)
+            self.window.set_default_size(1040, 960)
             self.window.set_icon_name(app_id)
             if icon_file and icon_file.is_file():
                 try:
