@@ -141,6 +141,8 @@ def run_tests() -> int:
                 check(win.get_icon_name() == duo_meld.APP_ID, f"own taskbar icon name ({win.get_icon_name()})")
                 check(GLib.get_prgname() == duo_meld.APP_ID, f"Wayland prgname matches desktop id ({GLib.get_prgname()})")
                 check(Gdk.get_program_class() == duo_meld.APP_ID, f"GDK program_class matches desktop id ({Gdk.get_program_class()})")
+                check(app.get_accels_for_action("view.file-pull-left") == [], "Shift+Alt+Right freed for word copy")
+                check(app.get_accels_for_action("view.file-pull-right") == [], "Shift+Alt+Left freed for word copy")
 
                 # 1. Mailbox request opens 3-pane diff & private mode-0600 proposal copy
                 mdir = protocol.mailbox_dir()
@@ -159,12 +161,15 @@ def run_tests() -> int:
                 )
                 pump(0.25)
 
-                # 2. Markdown syntax highlighting on ALL 3 panes
+                # 2. Markdown syntax highlighting + word wrap ON + synced scrolling ON on ALL 3 panes
                 langs = [
                     (tab.textbuffer[i].get_language().get_id() if tab.textbuffer[i].get_language() else None)
                     for i in range(3)
                 ]
                 check(langs == ["markdown", "markdown", "markdown"], f"syntax: Markdown on all 3 panes ({langs})")
+                wraps = [tab.textview[i].get_wrap_mode() == Gtk.WrapMode.WORD_CHAR and bool(tab.textview[i].props.wrap_mode_bool) for i in range(3)]
+                check(all(wraps), f"word wrap: ON by default after realize on all 3 panes ({wraps})")
+                check(tab.props.lock_scrolling is False, "scroll sync: panes synchronized by default (Meld lock_scrolling=False)")
 
                 # 3. Silent reload of Left pane preserves Working cursor and shows no reload banner
                 w_buf = tab.textbuffer[1]

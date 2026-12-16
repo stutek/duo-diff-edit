@@ -332,8 +332,6 @@ def build_classes():
             for i in range(doc.num_panes):
                 tv = doc.textview[i]
                 buf = doc.textbuffer[i]
-                if wrap_lines:
-                    tv.set_wrap_mode(Gtk.WrapMode.WORD_CHAR)
                 self._apply_language(buf)
                 tag = buf.create_tag("duo-word-mirror", background="#fde047", foreground="#111827")
                 self._mirror_tags.append(tag)
@@ -341,6 +339,18 @@ def build_classes():
                 if i in (self.pane_proposal, self.pane_git):
                     tv.connect("paste-clipboard", self._on_guarded_clipboard, i)
                     tv.connect("cut-clipboard", self._on_guarded_clipboard, i)
+
+            if wrap_lines:
+                # MeldSourceView.do_realize() binds wrap-mode from GSettings and shares
+                # wrap-mode-bool across all panes; apply WORD_CHAR once mapped/idle so
+                # all panes stay wrapped by default while remaining toggleable per tab.
+                def _apply_wrap(*_args):
+                    for idx in range(doc.num_panes):
+                        doc.textview[idx].set_wrap_mode(Gtk.WrapMode.WORD_CHAR)
+                    return False
+
+                doc.connect_after("map", _apply_wrap)
+                GLib.idle_add(_apply_wrap)
 
             self._timers.append(GLib.timeout_add(400, self._poll_proposal))
             self._timers.append(GLib.timeout_add(300, self._poll_busy))
@@ -985,6 +995,9 @@ def build_classes():
 
         def do_startup(self):
             MeldApp.do_startup(self)
+            # Free Shift+Alt+Left/Right from Meld's whole-block pull so Duo's word-by-word copy receives them
+            self.set_accels_for_action("view.file-pull-left", [])
+            self.set_accels_for_action("view.file-pull-right", [])
             if self.watch_mailbox:
                 protocol.prepare_private_dir(protocol.mailbox_dir())
                 protocol.prepare_private_dir(protocol.proposals_dir())
