@@ -443,14 +443,27 @@ def run_tests() -> int:
                     pump(0.1)
                     check(not wctrl.preview_button.get_active(), "preview: hiding preview unchecked header button")
 
-                # 17. Table padding rebalance on Alt+Shift+Right (no false 3-way conflict) + keymask reset
-                pad_left = "| Preizkus ustreznosti, odobrila Albina" + (" " * 42) + "| Primerjava |\n"
-                pad_mid = "| Preizkus ustreznosti" + (" " * 59) + "| Primerjava |\n"
+                # 17. Table padding rebalance + Ctrl+Shift+Alt+Right word staging + pad-collapse wrap fix + keymask reset
+                pad_left = "| Preizkus ustreznosti, odobrila Albina" + (" " * 42) + "| Primerjava stroška in kakovosti na enem opravilu" + (" " * 84) + "| Objava pomočnika |\n"
+                pad_mid = "| Preizkus ustreznosti" + (" " * 59) + "| Primerjava stroška in kakovosti na enem opravilu" + (" " * 84) + "| Objava pomočnika |\n"
                 tab.textbuffer[0].set_text(pad_left.rstrip("\n"))
                 tab.textbuffer[1].set_text(pad_mid.rstrip("\n"))
+                tab.textbuffer[2].set_text(pad_mid.rstrip("\n"))
+                ctrl._persist_git_index()
                 tab.textbuffer[1].set_modified(False)
+                ctrl._refresh_table_pad_collapse(0)
+                ctrl._refresh_table_pad_collapse(1)
+                ctrl._refresh_table_pad_collapse(2)
                 tab.refresh_comparison()
                 pump(0.2)
+                # Verify visual pad-collapse keeps all bytes intact for get_text(..., False)
+                raw_mid = tab.textbuffer[1].get_text(tab.textbuffer[1].get_start_iter(), tab.textbuffer[1].get_end_iter(), False)
+                check(raw_mid == pad_mid.rstrip("\n"), "table-wrap: pad-collapse preserves 100% of space bytes for get_text(..., False)")
+                # Verify 83 of 84 padding spaces carry duo-pad-collapse tag
+                opravilu_end = pad_mid.index("opravilu") + len("opravilu")
+                pad_it = tab.textbuffer[1].get_iter_at_offset(opravilu_end + 1)
+                check(pad_it.has_tag(ctrl._pad_tags[1]), "table-wrap: excess padding spaces tagged duo-pad-collapse (size=1)")
+                # Step 1: Shift+Alt+Right accepts ', odobrila Albina' Left -> Middle and marks green for Ctrl+Shift+Alt+Right
                 check(ctrl.step_word(0, 1), "table-pad: step_word found ', odobrila Albina'")
                 check(ctrl.copy_word(0, 1, active_pane=0), "table-pad: copy_word succeeded")
                 pump(0.1)
@@ -459,6 +472,17 @@ def run_tests() -> int:
                     "table-pad: Working matches Proposal byte-for-byte after word copy (no phantom whitespace conflict)",
                 )
                 check(tab.textbuffer[1].get_modified(), "unsaved-guard: Working buffer marked modified after word accept")
+                check(ctrl._pending_stage is not None, "word-stage: just-accepted fragment highlighted green ready for Ctrl+Shift+Alt+Right")
+                idx_before_stage, _ = protocol.git_index_text(str(repo), "report.md")
+                check(idx_before_stage == pad_mid, "word-stage: git index unchanged until Ctrl+Shift+Alt+Right")
+                # Step 2: Ctrl+Shift+Alt+Right stages that exact green fragment Middle -> Right into git index
+                check(ctrl.stage_word(0), "word-stage: Ctrl+Shift+Alt+Right staged accepted fragment")
+                pump(0.1)
+                idx_after_word_stage, _ = protocol.git_index_text(str(repo), "report.md")
+                check(idx_after_word_stage == pad_left, "word-stage: git index matches Working & Proposal byte-for-byte after fragment stage")
+                check(ctrl._pending_stage is None, "word-stage: pending green highlight cleared after staging")
+                # Header Stage button visibility (shown on 3-pane git tab, hidden on 2-pane non-git tab)
+                check(wctrl.stage_button.get_visible(), "header: ✓ Stage button visible in 3-pane git tab")
                 # Simulating stuck Shift keymask is cleared on window focus-out
                 tab.keymask = 1
                 wctrl._on_window_focus_out()

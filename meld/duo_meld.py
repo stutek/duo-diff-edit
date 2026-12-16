@@ -20,6 +20,7 @@ from __future__ import annotations
 import argparse
 import os
 import pathlib
+import re
 import shutil
 import signal
 import subprocess
@@ -32,8 +33,9 @@ import gi
 gi.require_version("Gdk", "3.0")
 gi.require_version("Gtk", "3.0")
 gi.require_version("GtkSource", "4")
+gi.require_version("Pango", "1.0")
 
-from gi.repository import Gdk, Gio, GLib, Gtk, GtkSource  # noqa: E402
+from gi.repository import Gdk, Gio, GLib, Gtk, GtkSource, Pango  # noqa: E402
 
 HERE = pathlib.Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
@@ -304,6 +306,13 @@ def build_classes():
             self._last_git_hash = ""
             self._timers: List[int] = []
             self._mirror_tags: List[Gtk.TextTag] = []
+            self._stage_tags: List[Gtk.TextTag] = []
+            self._pad_tags: List[Gtk.TextTag] = []
+            self._pad_timers: Dict[int, int] = {}
+            self._is_markdown = self.user_file.lower().endswith((".md", ".markdown"))
+            self._pending_stage: Optional[Tuple[Tuple[int, int], Tuple[int, int]]] = None
+            self._pending_stage_cursor: Optional[Tuple[int, Tuple[int, int]]] = None
+            self._last_accept_pane: int = self.pane_working
 
             lm = GtkSource.LanguageManager.get_default()
             self._source_language = lm.guess_language(self.user_file, None)
@@ -333,8 +342,28 @@ def build_classes():
                 tv = doc.textview[i]
                 buf = doc.textbuffer[i]
                 self._apply_language(buf)
-                tag = buf.create_tag("duo-word-mirror", background="#fde047", foreground="#111827")
+                tag = buf.create_tag(
+                    "duo-word-mirror",
+                    background="#fde047",
+                    foreground="#111827",
+                    underline=Pango.Underline.SINGLE,
+                )
                 self._mirror_tags.append(tag)
+                stag = buf.create_tag(
+                    "duo-stage-ready",
+                    background="#4ade80",
+                    foreground="#052e16",
+                    weight=Pango.Weight.BOLD,
+                    underline=Pango.Underline.DOUBLE,
+                )
+                self._stage_tags.append(stag)
+                # Collapse excess Markdown table-alignment spaces visually (size=1 Pango unit ≈ 0 px,
+                # invisible=False) so UAX #14 never orphans words before 60-90 spaces while every byte
+                # stays 100% intact for get_text(..., False), diff, chunk copy, save, and git staging.
+                ptag = buf.create_tag("duo-pad-collapse", size=1)
+                self._pad_tags.append(ptag)
+                if self._is_markdown:
+                    buf.connect("changed", self._schedule_pad_collapse, i)
                 tv.connect("key-press-event", self._on_duo_key_press, i)
                 if i in (self.pane_proposal, self.pane_git):
                     tv.connect("paste-clipboard", self._on_guarded_clipboard, i)
@@ -397,10 +426,48 @@ def build_classes():
             if self._preview_change_timer is not None and ctx.find_source_by_id(self._preview_change_timer) is not None:
                 GLib.source_remove(self._preview_change_timer)
                 self._preview_change_timer = None
+            for tid in list(self._pad_timers.values()):
+                if ctx.find_source_by_id(tid) is not None:
+                    GLib.source_remove(tid)
+            self._pad_timers.clear()
             for tid in self._timers:
                 if ctx.find_source_by_id(tid) is not None:
                     GLib.source_remove(tid)
             self._timers.clear()
+
+        def _schedule_pad_collapse(self, _buf, pane: int) -> None:
+            if not self._is_markdown:
+                return
+            ctx = GLib.MainContext.default()
+            prev = self._pad_timers.pop(pane, None)
+            if prev is not None and ctx.find_source_by_id(prev) is not None:
+                GLib.source_remove(prev)
+
+            def _run():
+                self._pad_timers.pop(pane, None)
+                self._refresh_table_pad_collapse(pane)
+                return False
+
+            self._pad_timers[pane] = GLib.timeout_add(120, _run)
+
+        def _refresh_table_pad_collapse(self, pane: int) -> None:
+            if not self._is_markdown or pane >= len(self._pad_tags):
+                return
+            buf = self.doc.textbuffer[pane]
+            ptag = self._pad_tags[pane]
+            buf.remove_tag(ptag, buf.get_start_iter(), buf.get_end_iter())
+            text = buf.get_text(buf.get_start_iter(), buf.get_end_iter(), True)
+            for line_no, line in enumerate(text.split("\n")):
+                if not line.lstrip().startswith("|"):
+                    continue
+                for m in re.finditer(r" {2,}(?=\|)", line):
+                    # Keep 1 normal-width space before '|'; visually collapse the rest
+                    s_col = m.start() + 1
+                    e_col = m.end()
+                    if e_col > s_col:
+                        s_it = buf.get_iter_at_line_offset(line_no, s_col)
+                        e_it = buf.get_iter_at_line_offset(line_no, e_col)
+                        buf.apply_tag(ptag, s_it, e_it)
 
         def _on_working_buffer_changed(self, *_args) -> None:
             if self._on_working_changed is None:
@@ -449,6 +516,8 @@ def build_classes():
         def _apply_all_languages(self) -> bool:
             for i in range(self.doc.num_panes):
                 self._apply_language(self.doc.textbuffer[i])
+                if self._is_markdown:
+                    self._refresh_table_pad_collapse(i)
             return False
 
         def _connect_buffer_handlers(self) -> None:
@@ -513,7 +582,11 @@ def build_classes():
             key = event.keyval
 
             if (state & Gdk.ModifierType.SHIFT_MASK) and (state & Gdk.ModifierType.MOD1_MASK):
-                if pane in (self.pane_proposal, self.pane_working):
+                if (state & Gdk.ModifierType.CONTROL_MASK) and key in (Gdk.KEY_Right, Gdk.KEY_KP_Right):
+                    self.doc.keymask = 0
+                    self.stage_word(pane)
+                    return True
+                if pane in (self.pane_proposal, self.pane_working, self.pane_git):
                     if key in (Gdk.KEY_Down, Gdk.KEY_KP_Down):
                         self.doc.keymask = 0
                         self.step_word(pane, 1)
@@ -526,7 +599,7 @@ def build_classes():
                         self.doc.keymask = 0
                         self.copy_word(self.pane_proposal, self.pane_working, active_pane=pane)
                         return True
-                    if key in (Gdk.KEY_Left, Gdk.KEY_KP_Left):
+                    if key in (Gdk.KEY_Left, Gdk.KEY_KP_Left) and pane in (self.pane_proposal, self.pane_working):
                         self.doc.keymask = 0
                         self.copy_word(self.pane_working, self.pane_proposal, active_pane=pane)
                         return True
@@ -816,11 +889,21 @@ def build_classes():
 
         # --- Word-by-word navigation & copy (Shift+Alt+arrows) ------------------
 
+        def _clear_stage_tags(self) -> None:
+            for i in range(self.doc.num_panes):
+                buf = self.doc.textbuffer[i]
+                buf.remove_tag(self._stage_tags[i], buf.get_start_iter(), buf.get_end_iter())
+
         def _clear_word_mirror(self) -> None:
-            for i in (self.pane_proposal, self.pane_working):
+            for i in range(self.doc.num_panes):
                 buf = self.doc.textbuffer[i]
                 buf.remove_tag(self._mirror_tags[i], buf.get_start_iter(), buf.get_end_iter())
+                buf.remove_tag(self._stage_tags[i], buf.get_start_iter(), buf.get_end_iter())
             self.mirrored = None
+
+        def _clear_pending_stage(self) -> None:
+            self._pending_stage = None
+            self._pending_stage_cursor = None
 
         def _iter_at(self, buf: Gtk.TextBuffer, pos: Tuple[int, int]) -> Gtk.TextIter:
             line = max(0, min(pos[0], max(0, buf.get_line_count() - 1)))
@@ -837,6 +920,13 @@ def build_classes():
             lines_b = _buffer_text(self.doc.textbuffer[self.pane_working]).splitlines()
             return protocol.diff_words(lines_a, lines_b)
 
+        def _stage_word_changes(self) -> List[dict]:
+            if self.pane_git is None:
+                return []
+            lines_w = _buffer_text(self.doc.textbuffer[self.pane_working]).splitlines()
+            lines_g = _buffer_text(self.doc.textbuffer[self.pane_git]).splitlines()
+            return protocol.diff_words(lines_w, lines_g)
+
         def _cursor_pos(self, pane: int) -> Tuple[int, int]:
             buf = self.doc.textbuffer[pane]
             it = buf.get_iter_at_mark(buf.get_insert())
@@ -851,62 +941,307 @@ def build_classes():
             cur = self._cursor_pos(pane)
             return (cur, cur)
 
+        def _line_text(self, buf: Gtk.TextBuffer, line_idx: int) -> str:
+            if line_idx < 0 or line_idx >= buf.get_line_count():
+                return ""
+            ls = buf.get_iter_at_line(line_idx)
+            le = ls.copy()
+            if not le.ends_line():
+                le.forward_to_line_end()
+            return buf.get_text(ls, le, True)
+
+        def _apply_word_edit(
+            self,
+            sbuf: Gtk.TextBuffer,
+            dbuf: Gtk.TextBuffer,
+            src_pos0: Tuple[int, int],
+            dst_pos0: Tuple[int, int],
+            dst_pos1: Tuple[int, int],
+            new_text: str,
+        ) -> Tuple[Tuple[int, int], Tuple[int, int]]:
+            if dst_pos0[0] == dst_pos1[0]:
+                s_line = self._line_text(sbuf, src_pos0[0])
+                d_line = self._line_text(dbuf, dst_pos0[0])
+                pad_adj = protocol.table_padding_adjustment(
+                    s_line, d_line, dst_pos0[1], dst_pos1[1], new_text
+                )
+                if pad_adj is not None:
+                    p0, p1, spaces = pad_adj
+                    ps = self._iter_at(dbuf, (dst_pos0[0], p0))
+                    pe = self._iter_at(dbuf, (dst_pos0[0], p1))
+                    dbuf.delete(ps, pe)
+                    dbuf.insert(self._iter_at(dbuf, (dst_pos0[0], p0)), spaces)
+            if dst_pos0 != dst_pos1:
+                ds = self._iter_at(dbuf, dst_pos0)
+                de = self._iter_at(dbuf, dst_pos1)
+                dbuf.delete(ds, de)
+            if new_text:
+                dbuf.insert(self._iter_at(dbuf, dst_pos0), new_text)
+                if "\n" in new_text:
+                    parts = new_text.split("\n")
+                    end_pos = (dst_pos0[0] + len(parts) - 1, len(parts[-1]))
+                else:
+                    end_pos = (dst_pos0[0], dst_pos0[1] + len(new_text))
+                return (dst_pos0, end_pos)
+            return (dst_pos0, dst_pos0)
+
+        def _apply_stage_tag_span(self, pane: int, start_pos: Tuple[int, int], end_pos: Tuple[int, int]) -> None:
+            buf = self.doc.textbuffer[pane]
+            s_it = self._iter_at(buf, start_pos)
+            e_it = self._iter_at(buf, end_pos)
+            if s_it.equal(e_it):
+                # Mark a 1-char anchor for zero-width insertion/deletion points so highlight stays visible
+                if not e_it.ends_line():
+                    e_it.forward_char()
+                elif not s_it.starts_line():
+                    s_it.backward_char()
+            if not s_it.equal(e_it):
+                buf.apply_tag(self._stage_tags[pane], s_it, e_it)
+
+        def _highlight_stage_ready(
+            self,
+            work_start: Tuple[int, int],
+            work_end: Tuple[int, int],
+            *,
+            move_cursor: bool = False,
+        ) -> bool:
+            if self.pane_git is None:
+                return False
+            self._clear_stage_tags()
+            self._clear_pending_stage()
+            stage_changes = self._stage_word_changes()
+            if not stage_changes:
+                return False
+
+            if work_start != work_end:
+                hits = [
+                    ch for ch in stage_changes
+                    if (ch["a"][0] < work_end and ch["a"][1] > work_start)
+                    or (ch["a"][0] == ch["a"][1] and work_start <= ch["a"][0] <= work_end)
+                ]
+            else:
+                hits = [ch for ch in stage_changes if ch["a"][0] <= work_start <= ch["a"][1]]
+            if not hits:
+                return False
+
+            if move_cursor:
+                wbuf = self.doc.textbuffer[self.pane_working]
+                w_s = self._iter_at(wbuf, work_start)
+                wbuf.place_cursor(w_s)
+                self.doc.textview[self.pane_working].scroll_to_iter(w_s, 0.15, False, 0.0, 0.5)
+
+            # High-contrast emerald green highlight on Working (1) + matching span on Git index (2)
+            self._apply_stage_tag_span(self.pane_working, work_start, work_end)
+            for h in hits:
+                self._apply_stage_tag_span(self.pane_git, h["b"][0], h["b"][1])
+            g_it = self._iter_at(self.doc.textbuffer[self.pane_git], hits[0]["b"][0])
+            self.doc.textview[self.pane_git].scroll_to_iter(g_it, 0.15, False, 0.0, 0.5)
+
+            self._pending_stage = (work_start, work_end)
+            self._pending_stage_cursor = (self.pane_working, self._cursor_pos(self.pane_working))
+            return True
+
         def step_word(self, pane: int, direction: int) -> Optional[dict]:
             self._clear_word_mirror()
+            self._clear_pending_stage()
             changes = self._word_changes()
-            if not changes:
-                return None
-            side = "a" if pane == self.pane_proposal else "b"
-            other_pane = self.pane_working if pane == self.pane_proposal else self.pane_proposal
-            other_side = "b" if side == "a" else "a"
-            cur = self._cursor_pos(pane)
+            if changes and pane in (self.pane_proposal, self.pane_working):
+                side = "a" if pane == self.pane_proposal else "b"
+                other_pane = self.pane_working if pane == self.pane_proposal else self.pane_proposal
+                other_side = "b" if side == "a" else "a"
+                cur = self._cursor_pos(pane)
 
-            idx: Optional[int] = None
+                idx: Optional[int] = None
+                if direction > 0:
+                    for i, ch in enumerate(changes):
+                        if ch[side][0] > cur:
+                            idx = i
+                            break
+                    if idx is None:
+                        idx = 0
+                else:
+                    for i in range(len(changes) - 1, -1, -1):
+                        if changes[i][side][0] < cur:
+                            idx = i
+                            break
+                    if idx is None:
+                        idx = len(changes) - 1
+
+                chosen = changes[idx]
+                buf = self.doc.textbuffer[pane]
+                s_it = self._iter_at(buf, chosen[side][0])
+                e_it = self._iter_at(buf, chosen[side][1])
+                buf.select_range(s_it, e_it)
+                self.doc.textview[pane].scroll_to_iter(s_it, 0.15, False, 0.0, 0.5)
+
+                obuf = self.doc.textbuffer[other_pane]
+                os_it = self._iter_at(obuf, chosen[other_side][0])
+                oe_it = self._iter_at(obuf, chosen[other_side][1])
+                obuf.apply_tag(self._mirror_tags[other_pane], os_it, oe_it)
+                self.mirrored = {
+                    "pane": other_pane,
+                    "mode": "proposal",
+                    "range": [chosen[other_side][0][0], chosen[other_side][0][1], chosen[other_side][1][0], chosen[other_side][1][1]],
+                    "mine": [chosen[side][0][0], chosen[side][0][1], chosen[side][1][0], chosen[side][1][1]],
+                }
+                return chosen
+
+            # No Proposal <-> Working diffs left (or cursor is in Git index pane): walk Working <-> Git index in green
+            if self.pane_git is None:
+                return None
+            stage_changes = self._stage_word_changes()
+            if not stage_changes:
+                return None
+            walk_pane = self.pane_git if pane == self.pane_git else self.pane_working
+            side = "b" if walk_pane == self.pane_git else "a"
+            cur = self._cursor_pos(walk_pane)
+            idx = None
             if direction > 0:
-                for i, ch in enumerate(changes):
+                for i, ch in enumerate(stage_changes):
                     if ch[side][0] > cur:
                         idx = i
                         break
                 if idx is None:
                     idx = 0
             else:
-                for i in range(len(changes) - 1, -1, -1):
-                    if changes[i][side][0] < cur:
+                for i in range(len(stage_changes) - 1, -1, -1):
+                    if stage_changes[i][side][0] < cur:
                         idx = i
                         break
                 if idx is None:
-                    idx = len(changes) - 1
+                    idx = len(stage_changes) - 1
 
-            chosen = changes[idx]
-            buf = self.doc.textbuffer[pane]
-            s_it = self._iter_at(buf, chosen[side][0])
-            e_it = self._iter_at(buf, chosen[side][1])
-            buf.select_range(s_it, e_it)
-            self.doc.textview[pane].scroll_to_iter(s_it, 0.15, False, 0.0, 0.5)
-
-            obuf = self.doc.textbuffer[other_pane]
-            os_it = self._iter_at(obuf, chosen[other_side][0])
-            oe_it = self._iter_at(obuf, chosen[other_side][1])
-            obuf.apply_tag(self._mirror_tags[other_pane], os_it, oe_it)
+            chosen = stage_changes[idx]
+            self._highlight_stage_ready(chosen["a"][0], chosen["a"][1], move_cursor=True)
             self.mirrored = {
-                "pane": other_pane,
-                "range": [chosen[other_side][0][0], chosen[other_side][0][1], chosen[other_side][1][0], chosen[other_side][1][1]],
-                "mine": [chosen[side][0][0], chosen[side][0][1], chosen[side][1][0], chosen[side][1][1]],
+                "pane": self.pane_git,
+                "mode": "stage",
+                "range": [chosen["b"][0][0], chosen["b"][0][1], chosen["b"][1][0], chosen["b"][1][1]],
+                "mine": [chosen["a"][0][0], chosen["a"][0][1], chosen["a"][1][0], chosen["a"][1][1]],
             }
             return chosen
+
+        def stage_word(
+            self,
+            active_pane: Optional[int] = None,
+            explicit_working_span: Optional[Tuple[Tuple[int, int], Tuple[int, int]]] = None,
+        ) -> bool:
+            """Stage the changed word/fragment at cursor/selection (or just-accepted green fragment) into Git index."""
+            if self.pane_git is None:
+                return False
+            changes = self._stage_word_changes()
+            if not changes:
+                self._clear_pending_stage()
+                self._clear_stage_tags()
+                return False
+            if active_pane is None:
+                active_pane = self.pane_working
+
+            # If Ctrl+Shift+Alt+Right is pressed right after Shift+Alt+Right accepted a fragment
+            # (with no new manual selection overriding it), stage that green-highlighted fragment!
+            if explicit_working_span is None and self._pending_stage is not None:
+                ws, we = self._pending_stage
+                # If the user made a fresh explicit selection in Working/Git, prefer that; else stage pending
+                if active_pane == self.pane_proposal:
+                    explicit_working_span = (ws, we)
+                else:
+                    qs, qe = self._selection_range(active_pane)
+                    if qs == qe or (qs, qe) == (ws, we):
+                        explicit_working_span = (ws, we)
+
+            sbuf = self.doc.textbuffer[self.pane_working]
+            dbuf = self.doc.textbuffer[self.pane_git]
+
+            if explicit_working_span is not None:
+                ws, we = explicit_working_span
+                has_sel = ws != we
+                if has_sel:
+                    hits = [
+                        ch for ch in changes
+                        if (ch["a"][0] < we and ch["a"][1] > ws)
+                        or (ch["a"][0] == ch["a"][1] and ws <= ch["a"][0] <= we)
+                    ]
+                else:
+                    hits = [ch for ch in changes if ch["a"][0] <= ws <= ch["a"][1]]
+                if not hits:
+                    self._clear_pending_stage()
+                    self._clear_word_mirror()
+                    return False
+
+                dbuf.begin_user_action()
+                if has_sel and len(hits) == 1 and (
+                    hits[0]["a"][0] <= ws and we <= hits[0]["a"][1]
+                ) and (ws > hits[0]["a"][0] or we < hits[0]["a"][1]):
+                    s_text = sbuf.get_text(self._iter_at(sbuf, ws), self._iter_at(sbuf, we), True)
+                    self._apply_word_edit(sbuf, dbuf, ws, hits[0]["b"][0], hits[0]["b"][1], s_text)
+                else:
+                    for h in reversed(hits):
+                        s_text = sbuf.get_text(self._iter_at(sbuf, h["a"][0]), self._iter_at(sbuf, h["a"][1]), True)
+                        self._apply_word_edit(sbuf, dbuf, h["a"][0], h["b"][0], h["b"][1], s_text)
+                dbuf.end_user_action()
+            else:
+                side = "b" if active_pane == self.pane_git else "a"
+                query_pane = self.pane_git if active_pane == self.pane_git else self.pane_working
+                sel_start, sel_end = self._selection_range(query_pane)
+                has_sel = sel_start != sel_end
+                if has_sel:
+                    hits = [
+                        ch for ch in changes
+                        if (ch[side][0] < sel_end and ch[side][1] > sel_start)
+                        or (ch[side][0] == ch[side][1] and sel_start <= ch[side][0] <= sel_end)
+                    ]
+                else:
+                    hits = [ch for ch in changes if ch[side][0] <= sel_start <= ch[side][1]]
+                if not hits:
+                    return False
+
+                dbuf.begin_user_action()
+                if has_sel and query_pane == self.pane_working and len(hits) == 1 and (
+                    hits[0]["a"][0] <= sel_start and sel_end <= hits[0]["a"][1]
+                ) and (sel_start > hits[0]["a"][0] or sel_end < hits[0]["a"][1]):
+                    s_text = sbuf.get_text(self._iter_at(sbuf, sel_start), self._iter_at(sbuf, sel_end), True)
+                    self._apply_word_edit(sbuf, dbuf, sel_start, hits[0]["b"][0], hits[0]["b"][1], s_text)
+                else:
+                    for h in reversed(hits):
+                        s_text = sbuf.get_text(self._iter_at(sbuf, h["a"][0]), self._iter_at(sbuf, h["a"][1]), True)
+                        self._apply_word_edit(sbuf, dbuf, h["a"][0], h["b"][0], h["b"][1], s_text)
+                dbuf.end_user_action()
+
+            if self._persist_git_index():
+                first_line = min(h["a"][0][0] for h in hits) + 1
+                last_line = max(h["a"][1][0] for h in hits) + 1
+                protocol.emit_event(f"STAGE {first_line}-{last_line}", self.user_file)
+            self._clear_pending_stage()
+            self._clear_stage_tags()
+            # Only advance when we were walking Working <-> Git (no active Proposal <-> Working selection)
+            if not self._word_changes():
+                self.step_word(active_pane, 1)
+            return True
 
         def copy_word(self, src_pane: int, dst_pane: int, active_pane: Optional[int] = None) -> bool:
             if dst_pane == self.pane_proposal and self._busy:
                 return False
+            if active_pane is None:
+                if self.doc.focus_pane is self.doc.textview[self.pane_proposal]:
+                    active_pane = self.pane_proposal
+                elif self.pane_git is not None and self.doc.focus_pane is self.doc.textview[self.pane_git]:
+                    active_pane = self.pane_git
+                else:
+                    active_pane = self.pane_working
+
+            # When cursor is in Git pane, Shift+Alt+Right stages Working -> Git directly
+            if src_pane == self.pane_proposal and dst_pane == self.pane_working and self.pane_git is not None:
+                if active_pane == self.pane_git:
+                    return self.stage_word(active_pane)
+
+            self._clear_pending_stage()
+            self._clear_stage_tags()
             changes = self._word_changes()
             if not changes:
+                if src_pane == self.pane_proposal and dst_pane == self.pane_working and self.pane_git is not None:
+                    return self.stage_word(active_pane)
                 return False
-            if active_pane is None:
-                active_pane = (
-                    self.pane_proposal
-                    if self.doc.focus_pane is self.doc.textview[self.pane_proposal]
-                    else self.pane_working
-                )
+
             side = "a" if active_pane == self.pane_proposal else "b"
             sel_start, sel_end = self._selection_range(active_pane)
             has_sel = sel_start != sel_end
@@ -921,40 +1256,19 @@ def build_classes():
             else:
                 hits = [ch for ch in changes if ch[side][0] <= sel_start <= ch[side][1]]
             if not hits:
+                # No Proposal <-> Working diff at cursor: if pressing Shift+Alt+Right in Working, stage Working -> Git
+                if (
+                    src_pane == self.pane_proposal
+                    and dst_pane == self.pane_working
+                    and active_pane == self.pane_working
+                    and self.pane_git is not None
+                ):
+                    return self.stage_word(active_pane)
                 return False
 
             src_side = "a" if src_pane == self.pane_proposal else "b"
             dst_side = "b" if src_side == "a" else "a"
             sbuf, dbuf = self.doc.textbuffer[src_pane], self.doc.textbuffer[dst_pane]
-
-            def _line_text(buf: Gtk.TextBuffer, line_idx: int) -> str:
-                if line_idx < 0 or line_idx >= buf.get_line_count():
-                    return ""
-                ls = buf.get_iter_at_line(line_idx)
-                le = ls.copy()
-                if not le.ends_line():
-                    le.forward_to_line_end()
-                return buf.get_text(ls, le, True)
-
-            def _apply_single_edit(src_pos0, dst_pos0, dst_pos1, new_text: str) -> None:
-                if dst_pos0[0] == dst_pos1[0]:
-                    s_line = _line_text(sbuf, src_pos0[0])
-                    d_line = _line_text(dbuf, dst_pos0[0])
-                    pad_adj = protocol.table_padding_adjustment(
-                        s_line, d_line, dst_pos0[1], dst_pos1[1], new_text
-                    )
-                    if pad_adj is not None:
-                        p0, p1, spaces = pad_adj
-                        ps = self._iter_at(dbuf, (dst_pos0[0], p0))
-                        pe = self._iter_at(dbuf, (dst_pos0[0], p1))
-                        dbuf.delete(ps, pe)
-                        dbuf.insert(self._iter_at(dbuf, (dst_pos0[0], p0)), spaces)
-                if dst_pos0 != dst_pos1:
-                    ds = self._iter_at(dbuf, dst_pos0)
-                    de = self._iter_at(dbuf, dst_pos1)
-                    dbuf.delete(ds, de)
-                if new_text:
-                    dbuf.insert(self._iter_at(dbuf, dst_pos0), new_text)
 
             # If the user manually selected a strictly smaller fragment on the source pane
             # inside a single insertion/change, copy ONLY that highlighted fragment.
@@ -965,26 +1279,32 @@ def build_classes():
                 ):
                     s_text = sbuf.get_text(self._iter_at(sbuf, sel_start), self._iter_at(sbuf, sel_end), True)
                     dbuf.begin_user_action()
-                    _apply_single_edit(sel_start, h[dst_side][0], h[dst_side][1], s_text)
+                    new_span = self._apply_word_edit(sbuf, dbuf, sel_start, h[dst_side][0], h[dst_side][1], s_text)
                     dbuf.end_user_action()
                     line_no = h["b"][0][0] + 1
                     if dst_pane == self.pane_proposal:
                         self._persist_proposal()
                         protocol.emit_event(f"PREFER {line_no}-{line_no}", self.user_file)
+                        self._clear_word_mirror()
                     else:
                         protocol.emit_event(f"ACCEPT {line_no}-{line_no}", self.user_file)
-                    self._clear_word_mirror()
+                        self._last_accept_pane = active_pane
+                        self._clear_word_mirror()
+                        self._highlight_stage_ready(new_span[0], new_span[1], move_cursor=False)
                     return True
 
             # Apply matched word changes in reverse order so earlier offsets stay valid
             dbuf.begin_user_action()
+            applied_spans: List[Tuple[Tuple[int, int], Tuple[int, int]]] = []
             for h in reversed(hits):
                 s_text = sbuf.get_text(
                     self._iter_at(sbuf, h[src_side][0]),
                     self._iter_at(sbuf, h[src_side][1]),
                     True,
                 )
-                _apply_single_edit(h[src_side][0], h[dst_side][0], h[dst_side][1], s_text)
+                applied_spans.append(
+                    self._apply_word_edit(sbuf, dbuf, h[src_side][0], h[dst_side][0], h[dst_side][1], s_text)
+                )
             dbuf.end_user_action()
 
             first_line = min(h["b"][0][0] for h in hits) + 1
@@ -992,10 +1312,18 @@ def build_classes():
             if dst_pane == self.pane_proposal:
                 self._persist_proposal()
                 protocol.emit_event(f"PREFER {first_line}-{last_line}", self.user_file)
+                self._clear_word_mirror()
+                self.step_word(active_pane, 1)
             else:
                 protocol.emit_event(f"ACCEPT {first_line}-{last_line}", self.user_file)
-            self._clear_word_mirror()
-            self.step_word(active_pane, 1)
+                self._last_accept_pane = active_pane
+                ws = min(sp[0] for sp in applied_spans)
+                we = max(sp[1] for sp in applied_spans)
+                self._clear_word_mirror()
+                # Step to next proposal word (yellow) so rapid Shift+Alt+Right keeps accepting,
+                # while marking the just-accepted fragment in bright green for instant Ctrl+Shift+Alt+Right staging.
+                self.step_word(active_pane, 1)
+                self._highlight_stage_ready(ws, we, move_cursor=False)
             return True
 
     class DuoWindowController:
@@ -1027,6 +1355,11 @@ def build_classes():
                 except GLib.Error:
                     pass
 
+            self.stage_button = Gtk.Button(label="✓ Stage")
+            self.stage_button.set_no_show_all(True)
+            self.stage_button.set_tooltip_text("Stage all agreed lines into git index (Ctrl+Shift+G)")
+            self.stage_button.connect("clicked", self._on_stage_clicked)
+
             self.preview_button = Gtk.ToggleButton(label="👁 Preview")
             self.preview_button.set_tooltip_text("Toggle synced Markdown preview window (Ctrl+Shift+V)")
             self.preview_button.connect("toggled", self._on_preview_toggled)
@@ -1039,6 +1372,7 @@ def build_classes():
             if isinstance(header, Gtk.HeaderBar):
                 header.pack_end(self.agent_jump_button)
                 header.pack_end(self.preview_button)
+                header.pack_end(self.stage_button)
                 self.preview_button.show()
             window.notebook.connect("switch-page", self._on_switch_page)
             window.connect("key-press-event", self._on_window_key_press)
@@ -1071,7 +1405,14 @@ def build_classes():
                 if event.keyval in (Gdk.KEY_V, Gdk.KEY_v):
                     self.preview_button.set_active(not self.preview_button.get_active())
                     return True
+                if event.keyval in (Gdk.KEY_G, Gdk.KEY_g):
+                    self._on_stage_clicked()
+                    return True
             return False
+
+        def _on_stage_clicked(self, *_args) -> bool:
+            ctrl = self._active_duo_tab()
+            return ctrl.stage_agreed() if ctrl is not None else False
 
         def _ensure_preview(self):
             if self.preview_win is not None:
@@ -1140,6 +1481,10 @@ def build_classes():
 
         def refresh_agent_button(self) -> bool:
             ctrl = self._active_duo_tab()
+            if ctrl is not None and ctrl.pane_git is not None:
+                self.stage_button.show()
+            else:
+                self.stage_button.hide()
             sess = ctrl.agent_session if ctrl is not None else None
             if sess:
                 self.agent_jump_button.set_label(f"↗ {sess['label']}")
