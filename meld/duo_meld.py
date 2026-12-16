@@ -1,0 +1,1048 @@
+#!/usr/bin/env python3
+"""Duo Diff Edit — Meld frontend (3-pane: Proposal | Working | Git index).
+
+Wraps the system-installed Meld (Python 3 + GTK3 + GtkSourceView 4) via clean
+composition controllers (`DuoDiffController`, `DuoWindowController`) without
+forking Meld's source tree:
+  - Separate application_id (`io.github.stutek.DuoDiffEdit`) and taskbar icon
+  - 3-pane layout in git repos: Left = agent proposal, Middle = your working file,
+    Right = git staged index (equals HEAD before staging); 2-pane outside git
+  - Markdown (and any other) syntax highlighting applied to all panes
+  - Mailbox watcher (`$XDG_RUNTIME_DIR/duo-diff-edit/`), silent left reload,
+    BUSY freeze + BUSY-ACK, events log (`SAVE manual`, `ACCEPT`, `PREFER`, `STAGE`),
+    word-by-word navigation/copy (`Shift+Alt+arrows`), and one-click jump back to
+    the owning agent session (`↗ <label>`, `Ctrl+Shift+A`).
+
+License: GPL-2.0-or-later (uses GNU GPL-2.0+ Meld).
+"""
+from __future__ import annotations
+
+import argparse
+import os
+import pathlib
+import shutil
+import signal
+import subprocess
+import sys
+import time
+from typing import Any, Callable, Dict, List, Optional, Tuple
+
+import gi
+
+gi.require_version("Gdk", "3.0")
+gi.require_version("Gtk", "3.0")
+gi.require_version("GtkSource", "4")
+
+from gi.repository import Gdk, Gio, GLib, Gtk, GtkSource  # noqa: E402
+
+HERE = pathlib.Path(__file__).resolve().parent
+if str(HERE) not in sys.path:
+    sys.path.insert(0, str(HERE))
+
+import protocol  # noqa: E402
+
+APP_ID = "io.github.stutek.DuoDiffEdit"
+APP_NAME = "Duo Diff Edit"
+
+_BOOTSTRAPPED = False
+
+
+def bootstrap_meld() -> None:
+    """Register Meld's compiled GResources and GSettings, then switch to Duo's app ID."""
+    global _BOOTSTRAPPED
+    if _BOOTSTRAPPED:
+        return
+    import gettext
+    import locale
+    import meld.conf
+    import meld.settings
+
+    locale_domain = meld.conf.__package__
+    locale_dir = str(meld.conf.LOCALEDIR)
+    gettext.bindtextdomain(locale_domain, locale_dir)
+    try:
+        locale.setlocale(locale.LC_ALL, "")
+    except locale.Error:
+        locale.setlocale(locale.LC_ALL, "C")
+    gettext.textdomain(locale_domain)
+    trans = gettext.translation(locale_domain, localedir=locale_dir, fallback=True)
+    meld.conf._ = trans.gettext
+    meld.conf.ngettext = trans.ngettext
+
+    # Load Meld's GResource using its original filename before overriding APPLICATION_ID
+    resource_file = os.path.join(str(meld.conf.DATADIR), "org.gnome.Meld.gresource")
+    resources = Gio.resource_load(resource_file)
+    Gio.resources_register(resources)
+
+    style_path = os.path.join(str(meld.conf.DATADIR), "styles")
+    GtkSource.StyleSchemeManager.get_default().append_search_path(style_path)
+
+    meld.settings.create_settings()
+
+    # Own identity for D-Bus single-instance and separate Wayland/X11 taskbar icon
+    meld.conf.APPLICATION_ID = APP_ID
+    meld.conf.APPLICATION_NAME = APP_NAME
+
+    icon_dir = HERE / "icons"
+    if icon_dir.is_dir():
+        Gtk.IconTheme.get_default().append_search_path(str(icon_dir))
+
+    # Silence GTK3's benign DiffGrid negative-gadget warning (mirrors /usr/bin/meld)
+    def _gtk_log_filter(domain, level, message, _user_data):
+        if "Drawing a gadget with negative dimensions" in message:
+            return
+        if "resource overlay" in message:
+            return
+        sys.stderr.write(f"{domain}: {message}\n")
+
+    try:
+        GLib.log_set_handler(
+            "Gtk",
+            GLib.LogLevelFlags.LEVEL_WARNING | GLib.LogLevelFlags.LEVEL_CRITICAL,
+            _gtk_log_filter,
+            None,
+        )
+    except AttributeError:
+        pass
+
+    _BOOTSTRAPPED = True
+
+
+def _buffer_text(buf: Gtk.TextBuffer) -> str:
+    text = buf.get_text(buf.get_start_iter(), buf.get_end_iter(), True)
+    if hasattr(buf, "get_implicit_trailing_newline") and buf.get_implicit_trailing_newline():
+        if text and not text.endswith("\n"):
+            text += "\n"
+    return text
+
+
+def _text_for_buffer(buf: Gtk.TextBuffer, disk_text: str) -> str:
+    if hasattr(buf, "get_implicit_trailing_newline") and buf.get_implicit_trailing_newline():
+        if disk_text.endswith("\r\n"):
+            return disk_text[:-2]
+        if disk_text.endswith("\n"):
+            return disk_text[:-1]
+    return disk_text
+
+
+def _file_sig(path: pathlib.Path) -> Optional[Tuple[int, int]]:
+    try:
+        st = os.stat(path)
+        return (st.st_mtime_ns, st.st_size)
+    except OSError:
+        return None
+
+
+def _ensure_proposal(user_file: str, proposal_path: pathlib.Path) -> None:
+    if proposal_path.exists():
+        return
+    proposal_path.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
+    data = pathlib.Path(user_file).read_bytes() if os.path.exists(user_file) else b""
+    tmp = proposal_path.with_name(f".{proposal_path.name}.{os.getpid()}.init")
+    fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        os.write(fd, data)
+    finally:
+        os.close(fd)
+    os.replace(tmp, proposal_path)
+
+
+def _install_desktop() -> None:
+    apps_dir = pathlib.Path.home() / ".local" / "share" / "applications"
+    icons_dir = pathlib.Path.home() / ".local" / "share" / "icons" / "hicolor" / "scalable" / "apps"
+    apps_dir.mkdir(parents=True, exist_ok=True)
+    icons_dir.mkdir(parents=True, exist_ok=True)
+
+    icon_src = HERE / "icons" / f"{APP_ID}.svg"
+    icon_dst = icons_dir / f"{APP_ID}.svg"
+    shutil.copyfile(icon_src, icon_dst)
+
+    tpl = (HERE / f"{APP_ID}.desktop").read_text(encoding="utf-8")
+    exec_cmd = f"{sys.executable} {HERE / 'duo_meld.py'}"
+    desktop_dst = apps_dir / f"{APP_ID}.desktop"
+    desktop_dst.write_text(tpl.replace("__EXEC__", exec_cmd), encoding="utf-8")
+    os.chmod(desktop_dst, 0o755)
+    print(f"Installed icon:    {icon_dst}")
+    print(f"Installed desktop: {desktop_dst}")
+
+
+def jump_to_agent_session(session: Dict[str, Any]) -> bool:
+    """Raise/open the agent session that owns the current proposal.
+
+    Supports:
+      1. Safe deep-link URLs (vscode://, claude://, antigravity://, cursor://, https://)
+      2. KDE Plasma 6 KWin window raise via qdbus6 (matching pid, resource_class, window_title)
+      3. X11 wmctrl fallback (no shell execution; strictly argv lists).
+    """
+    acted = False
+    url = session.get("url")
+    if url and protocol.is_safe_jump_url(url):
+        try:
+            Gio.AppInfo.launch_default_for_uri(url, None)
+            acted = True
+        except GLib.Error:
+            pass
+
+    script = protocol.build_kwin_raise_script(session)
+    if script and sys.platform == "linux" and os.environ.get("DBUS_SESSION_BUS_ADDRESS") and shutil.which("qdbus6"):
+        sdir = protocol.sessions_dir()
+        if not protocol.prepare_private_dir(sdir):
+            name = f"duo-jump-{os.getpid()}-{int(time.time() * 1000)}"
+            js_file = sdir / f".{name}.js"
+            try:
+                protocol.atomic_write_private(js_file, script)
+                res = subprocess.run(
+                    ["qdbus6", "org.kde.KWin", "/Scripting", "org.kde.kwin.Scripting.loadScript", str(js_file), name],
+                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=3, text=True,
+                )
+                sid = res.stdout.strip()
+                if res.returncode == 0 and sid:
+                    subprocess.run(
+                        ["qdbus6", "org.kde.KWin", f"/Scripting/Script{sid}", "org.kde.kwin.Script.run"],
+                        stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=3,
+                    )
+                    acted = True
+
+                    def _unload():
+                        try:
+                            subprocess.run(
+                                ["qdbus6", "org.kde.KWin", "/Scripting", "org.kde.kwin.Scripting.unloadScript", name],
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=3,
+                            )
+                        except OSError:
+                            pass
+                        js_file.unlink(missing_ok=True)
+                        return False
+
+                    GLib.timeout_add(1500, _unload)
+                else:
+                    js_file.unlink(missing_ok=True)
+            except (OSError, subprocess.SubprocessError):
+                js_file.unlink(missing_ok=True)
+
+    if not acted and sys.platform == "linux" and shutil.which("wmctrl"):
+        needle = session.get("window_title") or session.get("resource_class")
+        if needle:
+            try:
+                res = subprocess.run(["wmctrl", "-a", needle], stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=3)
+                acted = res.returncode == 0
+            except (OSError, subprocess.SubprocessError):
+                pass
+    return acted
+
+
+def build_classes():
+    """Import Meld UI classes after bootstrap_meld() and return (DuoApp, DuoWindowController, DuoDiffController)."""
+    bootstrap_meld()
+
+    from meld.filediff import FileDiff
+    from meld.meldapp import MeldApp
+    from meld.meldwindow import MeldWindow
+
+    DUO_CSS = b"""
+    textview.duo-busy, textview.duo-busy text {
+        opacity: 0.55;
+    }
+    """
+
+    class DuoDiffController:
+        """Attaches Duo Diff Edit behaviour onto a standard Meld FileDiff instance."""
+
+        def __init__(
+            self,
+            doc: FileDiff,
+            user_file: str,
+            proposal_path: pathlib.Path,
+            *,
+            git_root: Optional[str] = None,
+            git_rel: Optional[str] = None,
+            git_shadow: Optional[pathlib.Path] = None,
+            proposal_read_only: bool = True,
+            wrap_lines: bool = True,
+            on_session_changed: Optional[Callable[[], None]] = None,
+        ):
+            self.doc = doc
+            self.user_file = os.path.abspath(user_file)
+            self.proposal_path = proposal_path
+            self.git_root = git_root
+            self.git_rel = git_rel
+            self.git_shadow = git_shadow
+            self.proposal_read_only = proposal_read_only
+            self._on_session_changed = on_session_changed
+            self.pane_proposal = 0
+            self.pane_working = 1
+            self.pane_git = 2 if (git_root and git_rel and git_shadow) else None
+
+            self._busy = False
+            self._busy_path = protocol.busy_of(self.user_file)
+            self._session_path = protocol.session_of(self.user_file)
+            self._last_session_sig = _file_sig(self._session_path) if self._session_path else None
+            self.agent_session: Optional[Dict[str, Any]] = protocol.read_session(self.user_file)
+            self._last_proposal_sig = _file_sig(self.proposal_path)
+            self._last_git_hash = ""
+            self._timers: List[int] = []
+            self._mirror_tags: List[Gtk.TextTag] = []
+
+            lm = GtkSource.LanguageManager.get_default()
+            self._source_language = lm.guess_language(self.user_file, None)
+
+            # Save original bound methods on this FileDiff instance before wrapping
+            self._orig_file_loaded = doc.file_loaded
+            self._orig_on_file_changed = doc.on_file_changed
+            self._orig_replace_chunk = doc.replace_chunk
+            self._orig_copy_chunk = doc.copy_chunk
+            self._orig_delete_chunk = doc.delete_chunk
+            self._orig_save_file = doc.save_file
+            self._orig_file_saved_cb = doc.file_saved_cb
+            self._orig_connect_buffer_handlers = doc._connect_buffer_handlers
+
+            doc.file_loaded = self._file_loaded
+            doc.on_file_changed = self._on_file_changed
+            doc.replace_chunk = self.replace_chunk
+            doc.copy_chunk = self.copy_chunk
+            doc.delete_chunk = self.delete_chunk
+            doc.save_file = self.save_file
+            doc.file_saved_cb = self._file_saved_cb
+            doc._connect_buffer_handlers = self._connect_buffer_handlers
+            doc.duo = self
+            self.mirrored: Optional[Dict[str, Any]] = None
+
+            for i in range(doc.num_panes):
+                tv = doc.textview[i]
+                buf = doc.textbuffer[i]
+                if wrap_lines:
+                    tv.set_wrap_mode(Gtk.WrapMode.WORD_CHAR)
+                self._apply_language(buf)
+                tag = buf.create_tag("duo-word-mirror", background="#fde047", foreground="#111827")
+                self._mirror_tags.append(tag)
+                tv.connect("key-press-event", self._on_duo_key_press, i)
+                if i in (self.pane_proposal, self.pane_git):
+                    tv.connect("paste-clipboard", self._on_guarded_clipboard, i)
+                    tv.connect("cut-clipboard", self._on_guarded_clipboard, i)
+
+            self._timers.append(GLib.timeout_add(400, self._poll_proposal))
+            self._timers.append(GLib.timeout_add(300, self._poll_busy))
+            self._timers.append(GLib.timeout_add(600, self._poll_session))
+            if self.pane_git is not None:
+                self._timers.append(GLib.timeout_add(1000, self._poll_git_index))
+            doc.connect("destroy", self._on_destroy)
+
+        def _on_destroy(self, *_args) -> None:
+            ctx = GLib.MainContext.default()
+            for tid in self._timers:
+                if ctx.find_source_by_id(tid) is not None:
+                    GLib.source_remove(tid)
+            self._timers.clear()
+
+        def _apply_language(self, buf: GtkSource.Buffer) -> None:
+            if self._source_language is not None:
+                buf.set_language(self._source_language)
+                buf.set_highlight_syntax(True)
+
+        def _apply_all_languages(self) -> bool:
+            for i in range(self.doc.num_panes):
+                self._apply_language(self.doc.textbuffer[i])
+            return False
+
+        def _connect_buffer_handlers(self) -> None:
+            # Always disconnect first so overlapping refreshes can never attach duplicate handlers
+            self.doc._disconnect_buffer_handlers()
+            self._orig_connect_buffer_handlers()
+            if self._busy:
+                self.doc.textview[self.pane_proposal].set_editable(False)
+            GLib.idle_add(self._apply_all_languages)
+
+        def _apply_pane_labels(self) -> None:
+            base = os.path.basename(self.user_file)
+            labels = [f"Proposal (agent) — {base}", f"{base} (working)"]
+            if self.pane_git is not None:
+                labels.append(f"Git index (staged) — {base}")
+            self.doc.set_labels(labels)
+
+        def load_duo_files(self) -> None:
+            _ensure_proposal(self.user_file, self.proposal_path)
+            self._last_proposal_sig = _file_sig(self.proposal_path)
+            gfiles = [
+                Gio.File.new_for_path(str(self.proposal_path)),
+                Gio.File.new_for_path(self.user_file),
+            ]
+            if self.pane_git is not None and self.git_shadow is not None:
+                idx_text, idx_hash = protocol.git_index_text(self.git_root, self.git_rel)
+                self._last_git_hash = idx_hash
+                protocol.atomic_write_private(self.git_shadow, idx_text)
+                gfiles.append(Gio.File.new_for_path(str(self.git_shadow)))
+            self.doc.set_files(gfiles)
+            self._apply_pane_labels()
+
+        def _file_loaded(self, loader, result, user_data):
+            self._orig_file_loaded(loader, result, user_data)
+            pane = user_data[0]
+            if 0 <= pane < self.doc.num_panes:
+                self._apply_language(self.doc.textbuffer[pane])
+                if pane == self.pane_proposal:
+                    self._last_proposal_sig = _file_sig(self.proposal_path)
+                self._apply_pane_labels()
+
+        def _on_file_changed(self, data):
+            for pane in (self.pane_proposal, self.pane_git):
+                if pane is not None and self.doc.textbuffer[pane].data is data:
+                    return
+            self._orig_on_file_changed(data)
+
+        def _is_pane_typing_blocked(self, pane: int) -> bool:
+            if pane == self.pane_git:
+                return True
+            if pane == self.pane_proposal and (self.proposal_read_only or self._busy):
+                return True
+            return False
+
+        def _on_guarded_clipboard(self, widget, pane: int):
+            if self._is_pane_typing_blocked(pane):
+                return True
+            return False
+
+        def _on_duo_key_press(self, widget, event, pane: int) -> bool:
+            state = event.state & Gtk.accelerator_get_default_mod_mask()
+            key = event.keyval
+
+            if (state & Gdk.ModifierType.SHIFT_MASK) and (state & Gdk.ModifierType.MOD1_MASK):
+                if pane in (self.pane_proposal, self.pane_working):
+                    if key in (Gdk.KEY_Down, Gdk.KEY_KP_Down):
+                        self.step_word(pane, 1)
+                        return True
+                    if key in (Gdk.KEY_Up, Gdk.KEY_KP_Up):
+                        self.step_word(pane, -1)
+                        return True
+                    if key in (Gdk.KEY_Right, Gdk.KEY_KP_Right):
+                        self.copy_word(self.pane_proposal, self.pane_working)
+                        return True
+                    if key in (Gdk.KEY_Left, Gdk.KEY_KP_Left):
+                        self.copy_word(self.pane_working, self.pane_proposal)
+                        return True
+
+            if not self._is_pane_typing_blocked(pane):
+                return False
+
+            nav_keys = {
+                Gdk.KEY_Up, Gdk.KEY_Down, Gdk.KEY_Left, Gdk.KEY_Right,
+                Gdk.KEY_Home, Gdk.KEY_End, Gdk.KEY_Page_Up, Gdk.KEY_Page_Down,
+                Gdk.KEY_Escape, Gdk.KEY_Tab, Gdk.KEY_ISO_Left_Tab,
+                Gdk.KEY_Shift_L, Gdk.KEY_Shift_R, Gdk.KEY_Control_L, Gdk.KEY_Control_R,
+                Gdk.KEY_Alt_L, Gdk.KEY_Alt_R, Gdk.KEY_Super_L, Gdk.KEY_Super_R,
+            }
+            if key in nav_keys or (Gdk.KEY_F1 <= key <= Gdk.KEY_F12):
+                return False
+            if state & Gdk.ModifierType.MOD1_MASK:
+                return False
+            if state & Gdk.ModifierType.CONTROL_MASK:
+                if key in (
+                    Gdk.KEY_c, Gdk.KEY_C, Gdk.KEY_a, Gdk.KEY_A,
+                    Gdk.KEY_f, Gdk.KEY_F, Gdk.KEY_g, Gdk.KEY_G,
+                    Gdk.KEY_s, Gdk.KEY_S, Gdk.KEY_z, Gdk.KEY_Z,
+                    Gdk.KEY_y, Gdk.KEY_Y, Gdk.KEY_w, Gdk.KEY_W,
+                    Gdk.KEY_q, Gdk.KEY_Q, Gdk.KEY_l, Gdk.KEY_L,
+                ):
+                    return False
+                return True
+            return True
+
+        # --- Silent reload of proposal (0) and git index (2) --------------------
+
+        def _silent_replace_buffer(self, pane: int, new_text: str) -> None:
+            buf = self.doc.textbuffer[pane]
+            if _buffer_text(buf) == new_text:
+                return
+            w_adj = self.doc.scrolledwindow[self.pane_working].get_vadjustment()
+            saved_scroll = w_adj.get_value() if w_adj else 0.0
+            w_buf = self.doc.textbuffer[self.pane_working]
+            w_it = w_buf.get_iter_at_mark(w_buf.get_insert())
+            saved_pos = (w_it.get_line(), w_it.get_line_offset())
+
+            self.doc._sync_vscroll_lock = True
+            # Disconnect Meld's buffer handlers before replacing external text so UndoSequence
+            # is never polluted and no stale incremental diff edit runs.
+            self.doc._disconnect_buffer_handlers()
+            buf.set_text(_text_for_buffer(buf, new_text))
+            buf.set_modified(False)
+            self._apply_language(buf)
+            if buf.data:
+                buf.data.update_mtime()
+            # Re-run Meld's full diff so minimal line-level chunks are computed and handlers reconnect cleanly
+            self.doc.refresh_comparison()
+
+            def restore():
+                self.doc._sync_vscroll_lock = False
+                if w_adj:
+                    w_adj.set_value(saved_scroll)
+                line = min(saved_pos[0], max(0, w_buf.get_line_count() - 1))
+                it = w_buf.get_iter_at_line(line)
+                line_len = it.get_chars_in_line()
+                it.set_line_offset(min(saved_pos[1], max(0, line_len - (0 if it.ends_line() else 1))))
+                w_buf.place_cursor(it)
+                return False
+
+            GLib.idle_add(restore)
+
+        def undo(self) -> bool:
+            if not self.doc.undosequence.can_undo():
+                return False
+            self.doc.action_undo()
+            return True
+
+        def redo(self) -> bool:
+            if not self.doc.undosequence.can_redo():
+                return False
+            self.doc.action_redo()
+            return True
+
+        def _poll_proposal(self) -> bool:
+            sig = _file_sig(self.proposal_path)
+            if sig is None or sig == self._last_proposal_sig:
+                return True
+            if not self.proposal_read_only and self.doc.textbuffer[self.pane_proposal].get_modified():
+                return True
+            try:
+                text = self.proposal_path.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                return True
+            self._last_proposal_sig = sig
+            self._silent_replace_buffer(self.pane_proposal, text)
+            return True
+
+        def _poll_git_index(self) -> bool:
+            if self.pane_git is None or not self.git_root or not self.git_rel:
+                return False
+            idx_text, idx_hash = protocol.git_index_text(self.git_root, self.git_rel)
+            if idx_hash == self._last_git_hash:
+                return True
+            self._last_git_hash = idx_hash
+            if self.git_shadow is not None:
+                protocol.atomic_write_private(self.git_shadow, idx_text)
+            self._silent_replace_buffer(self.pane_git, idx_text)
+            return True
+
+        def _poll_session(self) -> bool:
+            sig = _file_sig(self._session_path) if self._session_path else None
+            if sig == self._last_session_sig:
+                return True
+            self._last_session_sig = sig
+            self.agent_session = protocol.read_session(self.user_file)
+            if self._on_session_changed is not None:
+                self._on_session_changed()
+            return True
+
+        def jump_to_agent(self) -> bool:
+            self.agent_session = protocol.read_session(self.user_file)
+            if not self.agent_session:
+                return False
+            return jump_to_agent_session(self.agent_session)
+
+        # --- BUSY freeze / thaw -------------------------------------------------
+
+        def _poll_busy(self) -> bool:
+            on = protocol.is_busy(self._busy_path)
+            if on and not self._busy:
+                self._freeze_proposal()
+            elif not on and self._busy:
+                self._thaw_proposal()
+            return True
+
+        def _freeze_proposal(self) -> None:
+            buf = self.doc.textbuffer[self.pane_proposal]
+            if buf.get_modified():
+                self._persist_proposal()
+            self._busy = True
+            self.doc.textview[self.pane_proposal].set_editable(False)
+            self.doc.textview[self.pane_proposal].get_style_context().add_class("duo-busy")
+            self.doc.msgarea_mgr[self.pane_proposal].new_from_text_and_icon(
+                "content-loading-symbolic",
+                "The agent is writing a proposal…",
+                "Left pane is frozen until the proposal arrives.",
+            )
+            protocol.emit_event("BUSY-ACK", self.user_file)
+
+        def _thaw_proposal(self) -> None:
+            self._busy = False
+            self.doc.textview[self.pane_proposal].set_editable(True)
+            self.doc.textview[self.pane_proposal].get_style_context().remove_class("duo-busy")
+            self.doc.msgarea_mgr[self.pane_proposal].clear()
+
+        # --- Persist proposal / stage to git index ------------------------------
+
+        def _persist_proposal(self) -> None:
+            buf = self.doc.textbuffer[self.pane_proposal]
+            text = _buffer_text(buf)
+            protocol.atomic_write_private(self.proposal_path, text)
+            self._last_proposal_sig = _file_sig(self.proposal_path)
+            buf.set_modified(False)
+            if buf.data:
+                buf.data.update_mtime()
+
+        def _persist_git_index(self) -> bool:
+            if self.pane_git is None or not self.git_root or not self.git_rel:
+                return False
+            buf = self.doc.textbuffer[self.pane_git]
+            text = _buffer_text(buf)
+            new_hash = protocol.git_stage_text(self.git_root, self.git_rel, text)
+            if not new_hash:
+                return False
+            self._last_git_hash = new_hash
+            if self.git_shadow is not None:
+                protocol.atomic_write_private(self.git_shadow, text)
+            buf.set_modified(False)
+            if buf.data:
+                buf.data.update_mtime()
+            return True
+
+        def stage_agreed(self) -> bool:
+            """Stage only lines where Proposal == Working != Git index."""
+            if self.pane_git is None or not self.git_root or not self.git_rel:
+                return False
+            prop_txt = _buffer_text(self.doc.textbuffer[self.pane_proposal])
+            work_txt = _buffer_text(self.doc.textbuffer[self.pane_working])
+            idx_txt, _ = protocol.git_index_text(self.git_root, self.git_rel)
+            merged, spans = protocol.merge_agreed_into_index(prop_txt, work_txt, idx_txt)
+            if not spans:
+                return False
+            new_hash = protocol.git_stage_text(self.git_root, self.git_rel, merged)
+            if not new_hash:
+                return False
+            self._last_git_hash = new_hash
+            if self.git_shadow is not None:
+                protocol.atomic_write_private(self.git_shadow, merged)
+            self._silent_replace_buffer(self.pane_git, merged)
+            first = min(s[0] for s in spans)
+            last = max(s[1] for s in spans)
+            protocol.emit_event(f"STAGE {first}-{last}", self.user_file)
+            return True
+
+        def stage_file(self) -> bool:
+            """Stage the entire Working buffer into the git index."""
+            if self.pane_git is None or not self.git_root or not self.git_rel:
+                return False
+            work_txt = _buffer_text(self.doc.textbuffer[self.pane_working])
+            new_hash = protocol.git_stage_text(self.git_root, self.git_rel, work_txt)
+            if not new_hash:
+                return False
+            self._last_git_hash = new_hash
+            if self.git_shadow is not None:
+                protocol.atomic_write_private(self.git_shadow, work_txt)
+            self._silent_replace_buffer(self.pane_git, work_txt)
+            lines = max(1, self.doc.textbuffer[self.pane_working].get_line_count())
+            protocol.emit_event(f"STAGE 1-{lines}", self.user_file)
+            return True
+
+        def _working_line_span(self, src: int, dst: int, chunk) -> Tuple[int, int]:
+            if dst == self.pane_working:
+                first = chunk.start_b + 1
+                last = max(first, chunk.end_b)
+            else:
+                first = chunk.start_a + 1
+                last = max(first, chunk.end_a)
+            return first, last
+
+        def _after_chunk_op(self, src: int, dst: int, chunk) -> None:
+            first, last = self._working_line_span(src, dst, chunk)
+            if dst == self.pane_proposal:
+                self._persist_proposal()
+                protocol.emit_event(f"PREFER {first}-{last}", self.user_file)
+            elif src == self.pane_proposal and dst == self.pane_working:
+                protocol.emit_event(f"ACCEPT {first}-{last}", self.user_file)
+            elif dst == self.pane_git:
+                if self._persist_git_index():
+                    protocol.emit_event(f"STAGE {first}-{last}", self.user_file)
+
+        def replace_chunk(self, src, dst, chunk):
+            if chunk is None:
+                return
+            if dst == self.pane_proposal and self._busy:
+                return
+            self._orig_replace_chunk(src, dst, chunk)
+            self._after_chunk_op(src, dst, chunk)
+
+        def copy_chunk(self, src, dst, chunk, copy_up):
+            if chunk is None:
+                return
+            if dst == self.pane_proposal and self._busy:
+                return
+            self._orig_copy_chunk(src, dst, chunk, copy_up)
+            self._after_chunk_op(src, dst, chunk)
+
+        def delete_chunk(self, src, chunk):
+            if chunk is None:
+                return
+            if src == self.pane_proposal and self._busy:
+                return
+            self._orig_delete_chunk(src, chunk)
+            first = chunk.start_a + 1
+            last = max(first, chunk.end_a)
+            if src == self.pane_proposal:
+                self._persist_proposal()
+                protocol.emit_event(f"PREFER {first}-{last}", self.user_file)
+            elif src == self.pane_git:
+                if self._persist_git_index():
+                    protocol.emit_event(f"STAGE {first}-{last}", self.user_file)
+
+        # --- Save hooks ---------------------------------------------------------
+
+        def save_file(self, pane, saveas=False, force_overwrite=False):
+            if pane == self.pane_git:
+                if self._persist_git_index():
+                    lines = max(1, self.doc.textbuffer[self.pane_working].get_line_count())
+                    protocol.emit_event(f"STAGE 1-{lines}", self.user_file)
+                return True
+            if pane == self.pane_proposal:
+                self._persist_proposal()
+                protocol.emit_event("SAVE manual left", self.user_file)
+                return True
+            return self._orig_save_file(pane, saveas=saveas, force_overwrite=force_overwrite)
+
+        def _file_saved_cb(self, saver, result, user_data):
+            self._orig_file_saved_cb(saver, result, user_data)
+            pane = user_data[0]
+            if pane == self.pane_working and not self.doc.textbuffer[pane].get_modified():
+                protocol.emit_event("SAVE manual right", self.user_file)
+
+        # --- Word-by-word navigation & copy (Shift+Alt+arrows) ------------------
+
+        def _clear_word_mirror(self) -> None:
+            for i in (self.pane_proposal, self.pane_working):
+                buf = self.doc.textbuffer[i]
+                buf.remove_tag(self._mirror_tags[i], buf.get_start_iter(), buf.get_end_iter())
+            self.mirrored = None
+
+        def _iter_at(self, buf: Gtk.TextBuffer, pos: Tuple[int, int]) -> Gtk.TextIter:
+            line = min(pos[0], max(0, buf.get_line_count() - 1))
+            it = buf.get_iter_at_line(line)
+            if pos[1] > 0:
+                it.forward_chars(pos[1])
+            return it
+
+        def _word_changes(self) -> List[dict]:
+            lines_a = _buffer_text(self.doc.textbuffer[self.pane_proposal]).splitlines()
+            lines_b = _buffer_text(self.doc.textbuffer[self.pane_working]).splitlines()
+            return protocol.diff_words(lines_a, lines_b)
+
+        def _cursor_pos(self, pane: int) -> Tuple[int, int]:
+            buf = self.doc.textbuffer[pane]
+            it = buf.get_iter_at_mark(buf.get_insert())
+            return (it.get_line(), it.get_line_offset())
+
+        def step_word(self, pane: int, direction: int) -> Optional[dict]:
+            self._clear_word_mirror()
+            changes = self._word_changes()
+            if not changes:
+                return None
+            side = "a" if pane == self.pane_proposal else "b"
+            other_pane = self.pane_working if pane == self.pane_proposal else self.pane_proposal
+            other_side = "b" if side == "a" else "a"
+            cur = self._cursor_pos(pane)
+
+            idx: Optional[int] = None
+            if direction > 0:
+                for i, ch in enumerate(changes):
+                    if ch[side][0] > cur:
+                        idx = i
+                        break
+                if idx is None:
+                    idx = 0
+            else:
+                for i in range(len(changes) - 1, -1, -1):
+                    if changes[i][side][0] < cur:
+                        idx = i
+                        break
+                if idx is None:
+                    idx = len(changes) - 1
+
+            chosen = changes[idx]
+            buf = self.doc.textbuffer[pane]
+            s_it = self._iter_at(buf, chosen[side][0])
+            e_it = self._iter_at(buf, chosen[side][1])
+            buf.select_range(s_it, e_it)
+            self.doc.textview[pane].scroll_to_iter(s_it, 0.15, False, 0.0, 0.5)
+
+            obuf = self.doc.textbuffer[other_pane]
+            os_it = self._iter_at(obuf, chosen[other_side][0])
+            oe_it = self._iter_at(obuf, chosen[other_side][1])
+            obuf.apply_tag(self._mirror_tags[other_pane], os_it, oe_it)
+            self.mirrored = {
+                "pane": other_pane,
+                "range": [chosen[other_side][0][0], chosen[other_side][0][1], chosen[other_side][1][0], chosen[other_side][1][1]],
+                "mine": [chosen[side][0][0], chosen[side][0][1], chosen[side][1][0], chosen[side][1][1]],
+            }
+            return chosen
+
+        def copy_word(self, src_pane: int, dst_pane: int) -> bool:
+            if dst_pane == self.pane_proposal and self._busy:
+                return False
+            changes = self._word_changes()
+            if not changes:
+                return False
+            active_pane = (
+                self.pane_proposal
+                if self.doc.focus_pane is self.doc.textview[self.pane_proposal]
+                else self.pane_working
+            )
+            side = "a" if active_pane == self.pane_proposal else "b"
+            cur = self._cursor_pos(active_pane)
+
+            hit = None
+            for ch in changes:
+                if ch[side][0] <= cur <= ch[side][1]:
+                    hit = ch
+                    break
+            if hit is None:
+                return False
+
+            src_side = "a" if src_pane == self.pane_proposal else "b"
+            dst_side = "b" if src_side == "a" else "a"
+            sbuf, dbuf = self.doc.textbuffer[src_pane], self.doc.textbuffer[dst_pane]
+            s_text = sbuf.get_text(
+                self._iter_at(sbuf, hit[src_side][0]),
+                self._iter_at(sbuf, hit[src_side][1]),
+                True,
+            )
+            ds = self._iter_at(dbuf, hit[dst_side][0])
+            de = self._iter_at(dbuf, hit[dst_side][1])
+            dbuf.begin_user_action()
+            dbuf.delete(ds, de)
+            dbuf.insert(self._iter_at(dbuf, hit[dst_side][0]), s_text)
+            dbuf.end_user_action()
+
+            line_no = hit["b"][0][0] + 1
+            if dst_pane == self.pane_proposal:
+                self._persist_proposal()
+                protocol.emit_event(f"PREFER {line_no}-{line_no}", self.user_file)
+            else:
+                protocol.emit_event(f"ACCEPT {line_no}-{line_no}", self.user_file)
+            self._clear_word_mirror()
+            self.step_word(active_pane, 1)
+            return True
+
+    class DuoWindowController:
+        """Wraps a standard MeldWindow with Duo tabs and the Agent Session jump button."""
+
+        def __init__(self, window: MeldWindow, *, proposal_read_only: bool = True, two_pane: bool = False):
+            self.window = window
+            self.proposal_read_only = proposal_read_only
+            self.two_pane = two_pane
+            self.duo_tabs: Dict[str, DuoDiffController] = {}
+            window.set_title(APP_NAME)
+            window.set_icon_name(APP_ID)
+
+            self.agent_jump_button = Gtk.Button(label="↗ Agent")
+            self.agent_jump_button.set_no_show_all(True)
+            self.agent_jump_button.set_tooltip_text("Jump to the agent session owning this proposal (Ctrl+Shift+A)")
+            self.agent_jump_button.connect("clicked", self._on_agent_jump_clicked)
+            header = window.get_titlebar() or window.gear_menu_button.get_parent()
+            if isinstance(header, Gtk.HeaderBar):
+                header.pack_end(self.agent_jump_button)
+            window.notebook.connect("switch-page", lambda *_a: GLib.idle_add(self.refresh_agent_button))
+            window.connect("key-press-event", self._on_window_key_press)
+            window.duo = self
+
+        def _on_window_key_press(self, _widget, event) -> bool:
+            state = event.state & Gtk.accelerator_get_default_mod_mask()
+            if (state & Gdk.ModifierType.CONTROL_MASK) and (state & Gdk.ModifierType.SHIFT_MASK):
+                if event.keyval in (Gdk.KEY_A, Gdk.KEY_a):
+                    self._on_agent_jump_clicked()
+                    return True
+            return False
+
+        def _active_duo_tab(self) -> Optional[DuoDiffController]:
+            idx = self.window.notebook.get_current_page()
+            if idx < 0:
+                return None
+            page = self.window.notebook.get_nth_page(idx)
+            return getattr(page, "duo", None)
+
+        def refresh_agent_button(self) -> bool:
+            ctrl = self._active_duo_tab()
+            sess = ctrl.agent_session if ctrl is not None else None
+            if sess:
+                self.agent_jump_button.set_label(f"↗ {sess['label']}")
+                tip_parts = [f"Jump to agent session: {sess['label']} (Ctrl+Shift+A)"]
+                for k in ("app", "window_title", "session_id", "url"):
+                    if sess.get(k):
+                        tip_parts.append(f"{k}: {sess[k]}")
+                self.agent_jump_button.set_tooltip_text("\n".join(tip_parts))
+                self.agent_jump_button.show()
+            else:
+                self.agent_jump_button.hide()
+            return False
+
+        def _on_agent_jump_clicked(self, *_args) -> bool:
+            ctrl = self._active_duo_tab()
+            return ctrl.jump_to_agent() if ctrl is not None else False
+
+        def open_duo_pair(self, user_file: str) -> DuoDiffController:
+            abs_file = os.path.abspath(user_file)
+            existing = self.duo_tabs.get(abs_file)
+            if existing is not None:
+                page_num = self.window.notebook.page_num(existing.doc)
+                if page_num >= 0:
+                    self.window.notebook.set_current_page(page_num)
+                    self.refresh_agent_button()
+                    return existing
+                self.duo_tabs.pop(abs_file, None)
+
+            prop = protocol.proposal_of(abs_file)
+            if prop is None:
+                raise ValueError(f"Unsafe file path: {abs_file}")
+
+            git_root = git_rel = None
+            git_shadow = None
+            if not self.two_pane:
+                info = protocol.git_info(abs_file)
+                if info:
+                    git_root, git_rel = info
+                    git_shadow = protocol.git_shadow_of(abs_file)
+
+            num_panes = 3 if (git_root and git_rel and git_shadow) else 2
+            doc = FileDiff(num_panes)
+            ctrl = DuoDiffController(
+                doc,
+                abs_file,
+                prop,
+                git_root=git_root,
+                git_rel=git_rel,
+                git_shadow=git_shadow,
+                proposal_read_only=self.proposal_read_only,
+                on_session_changed=self.refresh_agent_button,
+            )
+            self.window._append_page(doc)
+            ctrl.load_duo_files()
+            self.duo_tabs[abs_file] = ctrl
+            doc.connect("destroy", lambda *_a: (self.duo_tabs.pop(abs_file, None), self.refresh_agent_button()))
+            page_num = self.window.notebook.page_num(doc)
+            if page_num >= 0:
+                self.window.notebook.set_current_page(page_num)
+            self.refresh_agent_button()
+            return ctrl
+
+    class DuoApp(MeldApp):
+        def __init__(
+            self,
+            *,
+            initial_files: Optional[List[str]] = None,
+            proposal_read_only: bool = True,
+            two_pane: bool = False,
+            watch_mailbox: bool = True,
+        ):
+            super().__init__()
+            self.initial_files = list(initial_files or [])
+            self.proposal_read_only = proposal_read_only
+            self.two_pane = two_pane
+            self.watch_mailbox = watch_mailbox
+            self._mailbox_timer: Optional[int] = None
+            self.duo_ctrl: Optional[DuoWindowController] = None
+
+            provider = Gtk.CssProvider()
+            provider.load_from_data(DUO_CSS)
+            screen = Gdk.Screen.get_default()
+            if screen is not None:
+                Gtk.StyleContext.add_provider_for_screen(
+                    screen, provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
+                )
+
+        def new_window(self):
+            window = MeldWindow()
+            self.add_window(window)
+            self.duo_ctrl = DuoWindowController(
+                window,
+                proposal_read_only=self.proposal_read_only,
+                two_pane=self.two_pane,
+            )
+            return window
+
+        def do_startup(self):
+            MeldApp.do_startup(self)
+            if self.watch_mailbox:
+                protocol.prepare_private_dir(protocol.mailbox_dir())
+                protocol.prepare_private_dir(protocol.proposals_dir())
+                protocol.prepare_private_dir(protocol.events_dir())
+                protocol.prepare_private_dir(protocol.busy_dir())
+                protocol.prepare_private_dir(protocol.git_cache_dir())
+                protocol.prepare_private_dir(protocol.sessions_dir())
+                self._mailbox_timer = GLib.timeout_add(400, self.poll_mailbox)
+
+        def do_command_line(self, command_line):
+            args = command_line.get_arguments()[1:]
+            files = [a for a in args if not a.startswith("-")] or self.initial_files
+            self.initial_files = []
+            if self.duo_ctrl is None:
+                self.new_window()
+            for f in files:
+                self.duo_ctrl.open_duo_pair(os.path.abspath(f))
+            if self.watch_mailbox:
+                self.poll_mailbox()
+            self.activate()
+            return 0
+
+        def do_shutdown(self):
+            if self._mailbox_timer is not None:
+                if GLib.MainContext.default().find_source_by_id(self._mailbox_timer) is not None:
+                    GLib.source_remove(self._mailbox_timer)
+                self._mailbox_timer = None
+            Gtk.Application.do_shutdown(self)
+
+        def poll_mailbox(self) -> bool:
+            mdir = protocol.mailbox_dir()
+            if not mdir.is_dir() or self.duo_ctrl is None:
+                return True
+            try:
+                names = sorted(os.listdir(mdir))
+            except OSError:
+                return True
+            for name in names:
+                if name.startswith("."):
+                    continue
+                req_path = mdir / name
+                parsed = protocol.read_request_file(req_path)
+                if parsed is None:
+                    continue
+                claimed = mdir / f".{os.getpid()}-{name}"
+                try:
+                    os.replace(req_path, claimed)
+                except OSError:
+                    continue
+                try:
+                    claimed.unlink(missing_ok=True)
+                except OSError:
+                    pass
+                if parsed["stale"]:
+                    continue
+                for kind, target in parsed["reqs"]:
+                    if kind in ("pair", "git", "saved") and os.path.exists(target):
+                        self.duo_ctrl.open_duo_pair(target)
+            return True
+
+    return DuoApp, DuoWindowController, DuoDiffController
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    ap = argparse.ArgumentParser(description="Duo Diff Edit (Meld 3-pane frontend)")
+    ap.add_argument("files", nargs="*", help="Files to open immediately in pair mode")
+    ap.add_argument("--writable-proposal", action="store_true", help="Allow direct typing on the left proposal pane")
+    ap.add_argument("--two-pane", action="store_true", help="Disable the 3rd git-index pane")
+    ap.add_argument("--no-mailbox", action="store_true", help="Do not poll the mailbox directory")
+    ap.add_argument("--install-desktop", action="store_true", help="Install desktop entry and separate taskbar icon")
+    opts = ap.parse_args(argv)
+
+    if opts.install_desktop:
+        _install_desktop()
+        return 0
+
+    DuoApp, _, _ = build_classes()
+    app = DuoApp(
+        initial_files=opts.files,
+        proposal_read_only=not opts.writable_proposal,
+        two_pane=opts.two_pane,
+        watch_mailbox=not opts.no_mailbox,
+    )
+    GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGINT, lambda *_a: app.quit())
+    return app.run([sys.argv[0], *opts.files])
+
+
+if __name__ == "__main__":
+    sys.exit(main())

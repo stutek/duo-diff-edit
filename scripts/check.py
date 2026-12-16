@@ -40,6 +40,8 @@ node = shutil.which('node') or sys.exit('check failed: node is not on PATH')
 for f in sorted((root / 'vscode').glob('*.js')):
     step(f'syntax {f.name}', [node, '--check', f])
 step('unit tests', [node, '--test', *sorted((root / 'test').glob('*.test.js'))])
+step('meld syntax', [sys.executable, '-m', 'py_compile', root / 'meld' / 'protocol.py', root / 'meld' / 'duo_meld.py'])
+step('meld unit tests', [sys.executable, root / 'test' / 'meld.test.py'])
 
 step('build', [sys.executable, root / 'scripts' / 'build-vsix.py'])
 vsix = root / 'dist' / f"{ext['name']}-{ext['version']}.vsix"
@@ -59,4 +61,6 @@ step('plugin test', [claude, 'plugin', 'test', 'plugin'])
 
 if args.e2e:
     step('end-to-end', [sys.executable, root / 'scripts' / 'e2e-vscode.py'])
+    if sys.platform == 'linux' and shutil.which('xvfb-run') and shutil.which('meld'):
+        step('end-to-end meld', [sys.executable, root / 'scripts' / 'e2e-meld.py'])
 print('all checks passed')

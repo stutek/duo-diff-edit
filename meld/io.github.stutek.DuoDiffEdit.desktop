@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Duo Diff Edit
+GenericName=AI Pair-Writing Diff Editor
+Comment=3-pane diff editor for AI pair writing (Proposal | Working | Git index)
+Exec=__EXEC__ %F
+Icon=io.github.stutek.DuoDiffEdit
+Terminal=false
+Categories=Development;TextEditor;Utility;
+StartupNotify=true
+StartupWMClass=io.github.stutek.DuoDiffEdit

@@ -24,6 +24,21 @@ Never use a shared temp directory (`/tmp`) for either: another user could read t
    ```bash
    mkdir -p "$D/duo-diff-edit" && echo "pair $F" > "$D/duo-diff-edit/$(date +%s)-$$-$RANDOM"
    ```
+   **Register your agent session (on start or when taking over turbo mode).** Write a small JSON reference at `$D/duo-diff-edit-sessions$F.json` so the Meld frontend's header button (`↗ <label>`, `Ctrl+Shift+A`) jumps straight back to the window/session that owns the proposal. Overwrite it whenever a new session takes over; never put shell commands in it (only safe metadata and optional allowlisted deep-link URIs: `vscode://`, `claude://`, `antigravity://`, `cursor://`, `https://`):
+   ```bash
+   S="$D/duo-diff-edit-sessions$F.json"; mkdir -p "$(dirname "$S")"
+   cat > "$S.new" <<EOF
+   {
+     "app": "claude-code",
+     "label": "Claude ($(basename "$(pwd)"))",
+     "window_title": "$(basename "$(pwd)")",
+     "resource_class": "code",
+     "session_id": "${CLAUDE_SESSION_ID:-}"
+   }
+   EOF
+   mv "$S.new" "$S"
+   ```
+   Set `"app"` and `"resource_class"` to match your host (`"code"` for VS Code, `"claude"` for Claude Desktop, `"konsole"` / `"alacritty"` for a Codex or CLI terminal, `"antigravity"` for Antigravity, plus `"url"` when a deep link exists).
 2. **Propose.** Write the whole proposal anew each round: the user's latest file plus your proposals they have not taken yet. Where the user has since edited lines that hold one of your untaken blocks (a table row, a paragraph), start that block from their new text and apply only your own change again: carrying your old block over whole would undo their edit once they take it. Keep the file's line breaks (one paragraph per line stays one line), so the diff marks only what you changed; write to a copy and move it into place, so the side never shows a half-written file:
    ```bash
    mkdir -p "$(dirname "$P")" && cp "$F" "$P.new"   # … edit "$P.new" …

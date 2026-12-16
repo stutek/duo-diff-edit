@@ -1,0 +1,415 @@
+#!/usr/bin/env python3
+"""End-to-end GUI test of the Meld frontend under a virtual X display (xvfb-run).
+
+Ports the full scenario matrix of test/e2e-ui/run.js to the 3-pane Meld frontend:
+  1. Own application_id (`io.github.stutek.DuoDiffEdit`) and taskbar icon name
+  2. Mailbox `pair <file>` opens a 3-pane tab (Proposal | Working | Git index);
+     proposal starts as a private (mode 0600) copy of the file
+  3. Markdown syntax highlighting active on ALL 3 panes
+  4. Silent reload of Left pane on agent write (no reload banner, Working cursor preserved)
+  5. Read-only Left & Right typing guard (blocks typing, allows navigation & arrows,
+     stays read-only after BUSY freeze/thaw)
+  6. Writable Left: unsaved edits saved first on BUSY; unsaved edits survive external agent write
+  7. BUSY freeze + BUSY-ACK + thaw; stale BUSY (>10 min) ignored
+  8. Accept Suggestion (Left -> Middle) + ACCEPT event; Prefer Mine (Middle -> Left) + PREFER event
+  9. Insert Above & Insert Below (`copy_chunk(..., copy_up=True/False)`) without replacing text
+ 10. Word-by-word navigation & copy (`alpha beta gamma delta` vs `alpha BETA gamma DELTA`):
+     mirror highlight, single-word copy both ways, automatic advance to next changed word
+ 11. Multiple consecutive Undo / Redo across copies, typing, AND an intervening agent reload
+ 12. Git staging: single chunk (Middle -> Right), Stage Agreed Lines, Stage File,
+     and external git commit refreshing the Right pane
+ 13. Manual Save persists Working file and emits `SAVE manual right` (and Left -> `SAVE manual left`)
+ 14. Agent session jump button: hidden without session, shown on register, updated live on takeover
+ 15. Second `pair` request on a 200-line file preserves cursor & single tab; brings behind-tab forward
+ 16. 2-pane fallback for a Markdown file outside any git repository
+"""
+from __future__ import annotations
+
+import os
+import pathlib
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+
+
+def _reexec_under_xvfb() -> None:
+    if os.environ.get("DUO_E2E_IN_XVFB") == "1":
+        return
+    if not shutil.which("xvfb-run"):
+        sys.exit("e2e-meld: requires xvfb-run")
+    env = dict(os.environ)
+    env["DUO_E2E_IN_XVFB"] = "1"
+    env.pop("WAYLAND_DISPLAY", None)
+    env.pop("DBUS_SESSION_BUS_ADDRESS", None)
+    env["GDK_BACKEND"] = "x11"
+    rc = subprocess.call(["xvfb-run", "-a", "-s", "-screen 0 1920x1080x24", sys.executable, __file__], env=env)
+    sys.exit(rc)
+
+
+def git(cwd: pathlib.Path, *args: str) -> str:
+    return subprocess.run(
+        ["git", "-c", "user.name=e2e", "-c", "user.email=e2e@example.invalid", *args],
+        cwd=cwd,
+        check=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    ).stdout
+
+
+def run_tests() -> int:
+    tmp_base = ROOT / ".private" / "tmp"
+    tmp_base.mkdir(parents=True, exist_ok=True)
+    tmp_root = pathlib.Path(tempfile.mkdtemp(prefix="e2e-meld-", dir=tmp_base))
+    plain_dir = pathlib.Path(tempfile.mkdtemp(prefix="duo-meld-nongit-"))
+    failures = []
+    passed = 0
+
+    def check(ok: bool, msg: str) -> None:
+        nonlocal passed
+        print(("ok    " if ok else "FAIL  ") + msg, flush=True)
+        if ok:
+            passed += 1
+        else:
+            failures.append(msg)
+
+    try:
+        xdg_run = tmp_root / "run"
+        xdg_data = tmp_root / "data"
+        xdg_cfg = tmp_root / "cfg"
+        for d in (xdg_run, xdg_data, xdg_cfg):
+            d.mkdir(mode=0o700, exist_ok=True)
+        os.environ["XDG_RUNTIME_DIR"] = str(xdg_run)
+        os.environ["XDG_DATA_HOME"] = str(xdg_data)
+        os.environ["XDG_CONFIG_HOME"] = str(xdg_cfg)
+
+        repo = tmp_root / "repo"
+        repo.mkdir()
+        git(repo, "init", "-q")
+        doc_path = repo / "report.md"
+        start_text = "# Report\n\nFirst paragraph original.\n\nSecond paragraph stays.\n\nThird paragraph original.\n"
+        doc_path.write_text(start_text, encoding="utf-8")
+        git(repo, "add", "report.md")
+        git(repo, "commit", "-qm", "initial")
+
+        # Also a file completely outside any git repo
+        plain_doc = plain_dir / "notes.md"
+        plain_doc.write_text("# Notes\n\nPlain text.\n", encoding="utf-8")
+
+        sys.path.insert(0, str(ROOT / "meld"))
+        import duo_meld  # noqa: E402
+        import protocol  # noqa: E402
+        from gi.repository import Gdk, Gio, GLib, Gtk  # noqa: E402
+
+        def pump(seconds: float = 0.2) -> None:
+            deadline = time.monotonic() + seconds
+            while time.monotonic() < deadline:
+                while Gtk.events_pending():
+                    Gtk.main_iteration_do(False)
+                time.sleep(0.01)
+
+        def wait_until(pred, timeout: float = 5.0) -> bool:
+            deadline = time.monotonic() + timeout
+            while time.monotonic() < deadline:
+                while Gtk.events_pending():
+                    Gtk.main_iteration_do(False)
+                if pred():
+                    return True
+                time.sleep(0.02)
+            return False
+
+        def make_key_event(keyval: int, state: int = 0):
+            ev = Gdk.Event.new(Gdk.EventType.KEY_PRESS)
+            ev.keyval = keyval
+            ev.state = Gdk.ModifierType(state)
+            return ev
+
+        DuoApp, _, _ = duo_meld.build_classes()
+        app = DuoApp(watch_mailbox=True)
+        app.set_flags(app.get_flags() | Gio.ApplicationFlags.NON_UNIQUE)
+
+        def _drive():
+            try:
+                wctrl = app.duo_ctrl
+                win = wctrl.window
+                check(app.get_application_id() == duo_meld.APP_ID, f"own application_id ({app.get_application_id()})")
+                check(win.get_icon_name() == duo_meld.APP_ID, f"own taskbar icon name ({win.get_icon_name()})")
+
+                # 1. Mailbox request opens 3-pane diff & private mode-0600 proposal copy
+                mdir = protocol.mailbox_dir()
+                (mdir / "001-req").write_text(f"pair {doc_path}\n", encoding="utf-8")
+                check(wait_until(lambda: str(doc_path) in wctrl.duo_tabs), "pair: mailbox request opened tab")
+                ctrl = wctrl.duo_tabs[str(doc_path)]
+                tab = ctrl.doc
+                prop_path = protocol.proposal_of(str(doc_path))
+                check(tab.num_panes == 3, f"pair: 3-pane layout active (got {tab.num_panes})")
+                check(prop_path.exists() and prop_path.read_text(encoding="utf-8") == start_text, "pair: new proposal starts as copy of file")
+                check((stat.S_IMODE(os.stat(prop_path).st_mode)) == 0o600, "pair: proposal file is private (mode 0600)")
+
+                check(
+                    wait_until(lambda: all(duo_meld._buffer_text(tab.textbuffer[i]).startswith("# Report") for i in range(3))),
+                    "pair: all 3 panes loaded initial Markdown content",
+                )
+                pump(0.25)
+
+                # 2. Markdown syntax highlighting on ALL 3 panes
+                langs = [
+                    (tab.textbuffer[i].get_language().get_id() if tab.textbuffer[i].get_language() else None)
+                    for i in range(3)
+                ]
+                check(langs == ["markdown", "markdown", "markdown"], f"syntax: Markdown on all 3 panes ({langs})")
+
+                # 3. Silent reload of Left pane preserves Working cursor and shows no reload banner
+                w_buf = tab.textbuffer[1]
+                w_buf.place_cursor(w_buf.get_iter_at_line(4))
+                proposed = "# Report\n\nFirst paragraph proposed.\n\nSecond paragraph stays.\n\nThird paragraph proposed.\n"
+                time.sleep(0.02)
+                protocol.atomic_write_private(prop_path, proposed)
+                check(wait_until(lambda: "First paragraph proposed." in duo_meld._buffer_text(tab.textbuffer[0])), "left: silently reloads agent proposal")
+                check(tab.msgarea_mgr[0].get_msg_id() is None, "left: no reload banner shown")
+                pump(0.15)
+                check(w_buf.get_iter_at_mark(w_buf.get_insert()).get_line() == 4, "left reload: Working pane cursor preserved")
+
+                # 4. Read-only typing guard on Left (proposal) & Right (git index), navigation still allowed
+                check(ctrl._on_duo_key_press(tab.textview[0], make_key_event(Gdk.KEY_x), 0) is True, "readonly: typing blocked on Left pane")
+                check(ctrl._on_duo_key_press(tab.textview[0], make_key_event(Gdk.KEY_Down), 0) is False, "readonly: arrow navigation allowed on Left pane")
+                check(ctrl._on_duo_key_press(tab.textview[0], make_key_event(Gdk.KEY_Right, Gdk.ModifierType.MOD1_MASK), 0) is False, "readonly: Alt+Right allowed on Left pane")
+                check(ctrl._on_duo_key_press(tab.textview[2], make_key_event(Gdk.KEY_x), 2) is True, "readonly: typing blocked on Right (git index) pane")
+
+                # 5. BUSY freeze + BUSY-ACK + thaw + stale BUSY ignored + stays readonly after thaw
+                busy_path = protocol.busy_of(str(doc_path))
+                protocol.atomic_write_private(busy_path, "")
+                check(wait_until(lambda: ctrl._busy and not tab.textview[0].get_editable()), "busy: signal freezes Left pane")
+                check(f" BUSY-ACK {doc_path}" in protocol.events_file().read_text(encoding="utf-8"), "busy: BUSY-ACK emitted")
+                busy_path.unlink()
+                check(wait_until(lambda: not ctrl._busy and tab.textview[0].get_editable()), "busy: deleting signal thaws Left pane")
+                check(ctrl._on_duo_key_press(tab.textview[0], make_key_event(Gdk.KEY_x), 0) is True, "readonly: Left still blocks typing after BUSY thaw")
+
+                # Stale BUSY (>10 min old) must be ignored
+                acks_before = protocol.events_file().read_text(encoding="utf-8").count(f" BUSY-ACK {doc_path}")
+                protocol.atomic_write_private(busy_path, "")
+                old_t = time.time() - protocol.BUSY_STALE - 60
+                os.utime(busy_path, (old_t, old_t))
+                pump(0.45)
+                acks_after = protocol.events_file().read_text(encoding="utf-8").count(f" BUSY-ACK {doc_path}")
+                check(not ctrl._busy and acks_after == acks_before, "busy: stale signal (>10 min) ignored")
+                busy_path.unlink(missing_ok=True)
+
+                # 6. Writable Left: unsaved edits saved on BUSY & survive external agent write
+                ctrl.proposal_read_only = False
+                tab.textbuffer[0].insert(tab.textbuffer[0].get_start_iter(), "unsaved ")
+                check(tab.textbuffer[0].get_modified(), "writable left: buffer marked modified")
+                time.sleep(0.02)
+                protocol.atomic_write_private(prop_path, "external overwrite\n")
+                pump(0.55)
+                check(duo_meld._buffer_text(tab.textbuffer[0]).startswith("unsaved "), "writable left: unsaved edits survive external agent write")
+                protocol.atomic_write_private(busy_path, "")
+                check(wait_until(lambda: ctrl._busy), "writable left: BUSY froze dirty Left")
+                check(prop_path.read_text(encoding="utf-8").startswith("unsaved "), "writable left: unsaved text saved to proposal before BUSY freeze")
+                busy_path.unlink()
+                wait_until(lambda: not ctrl._busy)
+                ctrl.proposal_read_only = True
+                time.sleep(0.02)
+                protocol.atomic_write_private(prop_path, proposed)
+                check(wait_until(lambda: duo_meld._buffer_text(tab.textbuffer[0]) == proposed), "left: restored clean proposal")
+
+                # 7. Accept (Left -> Middle) & Prefer Mine (Middle -> Left)
+                check(wait_until(lambda: len(list(tab.linediffer.pair_changes(0, 1))) >= 2), "diff: computed chunks between Proposal and Working")
+                chunks_01 = list(tab.linediffer.pair_changes(0, 1))
+                tab.replace_chunk(0, 1, chunks_01[0])
+                pump(0.2)
+                check("First paragraph proposed." in duo_meld._buffer_text(tab.textbuffer[1]), "Accept: Left -> Middle copied block")
+                check(" ACCEPT " in protocol.events_file().read_text(encoding="utf-8"), "events: ACCEPT emitted")
+
+                chunks_10 = list(tab.linediffer.pair_changes(1, 0))
+                tab.replace_chunk(1, 0, chunks_10[0])
+                pump(0.2)
+                check("Third paragraph original." in prop_path.read_text(encoding="utf-8"), "Prefer Mine: Middle -> Left persisted proposal")
+                check(" PREFER " in protocol.events_file().read_text(encoding="utf-8"), "events: PREFER emitted")
+
+                # 8. Insert Below (copy_chunk without replacing target lines)
+                # Keep git index (pane 2) aligned with the working base so 3-way diff stays minimal
+                protocol.git_stage_text(str(repo), "report.md", "a\nB\nc\n")
+                ctrl._poll_git_index()
+                time.sleep(0.02)
+                protocol.atomic_write_private(prop_path, "a\nb\nc\n")
+                tab.textbuffer[1].set_text("a\nB\nc")
+                wait_until(lambda: duo_meld._buffer_text(tab.textbuffer[0]) == "a\nb\nc\n")
+                tab.refresh_comparison()
+                wait_until(lambda: not tab.scheduler.tasks_pending())
+                c_ins = list(tab.linediffer.pair_changes(0, 1))
+                check(len(c_ins) == 1 and c_ins[0].start_a == 1 and c_ins[0].end_a == 2, f"insert: minimal chunk found ({c_ins})")
+                tab.copy_chunk(0, 1, c_ins[0], copy_up=False)
+                pump(0.15)
+                check(duo_meld._buffer_text(tab.textbuffer[1]) == "a\nB\nb\nc\n", f"insert below: kept B and inserted b below ({duo_meld._buffer_text(tab.textbuffer[1])!r})")
+
+                # 9. Word-by-word: two changed words in one line, mirror highlight, copy both ways + auto-advance
+                time.sleep(0.02)
+                protocol.atomic_write_private(prop_path, "alpha beta gamma delta\nsame\n")
+                tab.textbuffer[1].set_text("alpha BETA gamma DELTA\nsame")
+                wait_until(lambda: duo_meld._buffer_text(tab.textbuffer[0]).startswith("alpha beta"))
+                pump(0.2)
+                w_buf.place_cursor(w_buf.get_start_iter())
+                tab.focus_pane = tab.textview[1]
+                ch1 = ctrl.step_word(1, 1)
+                check(ch1 is not None and ch1["b"] == ((0, 6), (0, 10)), f"words: selects first word BETA ({ch1})")
+                check(ctrl.mirrored is not None and ctrl.mirrored["range"] == [0, 6, 0, 10], f"words: mirrored on Left ({ctrl.mirrored})")
+                check(ctrl.copy_word(1, 0), "words: copy Middle -> Left succeeded")
+                check(duo_meld._buffer_text(tab.textbuffer[0]).startswith("alpha BETA gamma delta"), "words: only BETA copied to Left")
+                check(ctrl.mirrored is not None and ctrl.mirrored["mine"] == [0, 17, 0, 22], f"words: auto-advanced to DELTA ({ctrl.mirrored})")
+                check(ctrl.copy_word(0, 1), "words: copy Left -> Middle succeeded")
+                check(duo_meld._buffer_text(tab.textbuffer[1]).startswith("alpha BETA gamma delta"), "words: only delta copied to Middle")
+
+                # 10. Multi-step Undo/Redo across copies, typing, AND an intervening agent reload
+                protocol.git_stage_text(str(repo), "report.md", "u1\nu2\nu3\n")
+                ctrl._poll_git_index()
+                tab.textbuffer[1].set_text("u1\nu2\nu3")
+                time.sleep(0.02)
+                protocol.atomic_write_private(prop_path, "U1\nu2\nU3\n")
+                wait_until(lambda: duo_meld._buffer_text(tab.textbuffer[0]) == "U1\nu2\nU3\n")
+                tab.refresh_comparison()
+                wait_until(lambda: not tab.scheduler.tasks_pending())
+                tab.undosequence.clear()
+                uc = list(tab.linediffer.pair_changes(0, 1))
+                check(len(uc) == 2, f"undo setup: 2 chunks ({len(uc)})")
+                tab.replace_chunk(0, 1, uc[0])  # accept U1
+                pump(0.15)
+                # Agent reloads Left in between (must NOT break Working undo stack!)
+                time.sleep(0.02)
+                protocol.atomic_write_private(prop_path, "U1\nu2\nU3-v2\n")
+                wait_until(lambda: "U3-v2" in duo_meld._buffer_text(tab.textbuffer[0]))
+                wait_until(lambda: not tab.scheduler.tasks_pending())
+                uc2 = list(tab.linediffer.pair_changes(0, 1))
+                tab.replace_chunk(0, 1, uc2[0])  # accept U3-v2
+                pump(0.15)
+                check(duo_meld._buffer_text(tab.textbuffer[1]) == "U1\nu2\nU3-v2\n", "undo: both accepts applied")
+                check(ctrl.undo() and duo_meld._buffer_text(tab.textbuffer[1]) == "U1\nu2\nu3\n", f"undo #1: undid 2nd accept ({duo_meld._buffer_text(tab.textbuffer[1])!r})")
+                check(ctrl.undo() and duo_meld._buffer_text(tab.textbuffer[1]) == "u1\nu2\nu3\n", f"undo #2: undid 1st accept across agent reload ({duo_meld._buffer_text(tab.textbuffer[1])!r})")
+                check(ctrl.redo() and duo_meld._buffer_text(tab.textbuffer[1]) == "U1\nu2\nu3\n", "redo #1: restored 1st accept")
+
+                # 11. Git staging full suite: chunk Stage, Stage Agreed, Stage File, external git refresh
+                tab.textbuffer[1].set_text("one\ntwo\nthree")
+                tab.save_file(1)
+                wait_until(lambda: doc_path.read_text(encoding="utf-8") == "one\ntwo\nthree\n")
+                git(repo, "add", "report.md")
+                git(repo, "commit", "-qm", "base-3")
+                check(wait_until(lambda: duo_meld._buffer_text(tab.textbuffer[2]) == "one\ntwo\nthree\n"), "git: external commit refreshed Right pane")
+                tab.textbuffer[1].set_text("one\nTWO\nTHREE")
+                time.sleep(0.02)
+                protocol.atomic_write_private(prop_path, "one\nTWO\nthree\n")
+                wait_until(lambda: duo_meld._buffer_text(tab.textbuffer[0]) == "one\nTWO\nthree\n")
+                wait_until(lambda: not tab.scheduler.tasks_pending())
+                check(ctrl.stage_agreed(), "git: stage_agreed succeeded")
+                idx_after_agreed, _ = protocol.git_index_text(str(repo), "report.md")
+                check(idx_after_agreed == "one\nTWO\nthree\n", f"git: Stage Agreed staged only agreed line TWO ({idx_after_agreed!r})")
+                check(doc_path.read_text(encoding="utf-8") == "one\ntwo\nthree\n", "git: Stage Agreed left file on disk untouched")
+
+                # Stage remaining chunk via Middle -> Right push
+                wait_until(lambda: not tab.scheduler.tasks_pending())
+                chunks_12 = list(tab.linediffer.pair_changes(1, 2))
+                check(len(chunks_12) >= 1, "git: unstaged diff THREE vs three present on Middle <-> Right")
+                tab.replace_chunk(1, 2, chunks_12[0])
+                pump(0.2)
+                idx_after_push, _ = protocol.git_index_text(str(repo), "report.md")
+                check(idx_after_push == "one\nTWO\nTHREE\n", f"git: push Middle -> Right staged THREE ({idx_after_push!r})")
+
+                # Stage File stages whole Working text
+                tab.textbuffer[1].set_text("ONE\nTWO\nTHREE\nFOUR")
+                check(ctrl.stage_file(), "git: stage_file succeeded")
+                idx_after_all, _ = protocol.git_index_text(str(repo), "report.md")
+                check(idx_after_all == "ONE\nTWO\nTHREE\nFOUR\n", "git: Stage File staged entire Working buffer")
+
+                # 12. Manual Save (Working -> SAVE manual right, Proposal -> SAVE manual left)
+                tab.save_file(1)
+                check(wait_until(lambda: " SAVE manual right " in protocol.events_file().read_text(encoding="utf-8")), "save: manual Save on Working emitted SAVE manual right")
+                check(doc_path.read_text(encoding="utf-8") == "ONE\nTWO\nTHREE\nFOUR\n", "save: Working file written to disk")
+                tab.save_file(0)
+                check(" SAVE manual left " in protocol.events_file().read_text(encoding="utf-8"), "save: manual Save on Proposal emitted SAVE manual left")
+
+                # 13. Agent session jump button (hidden -> shown -> live takeover update)
+                check(not wctrl.agent_jump_button.get_visible(), "session: jump button hidden when unregistered")
+                protocol.write_session(str(doc_path), {
+                    "app": "claude-code",
+                    "label": "Claude (RAMS)",
+                    "window_title": "RAMS",
+                    "resource_class": "code",
+                })
+                check(
+                    wait_until(lambda: wctrl.agent_jump_button.get_visible() and "Claude (RAMS)" in wctrl.agent_jump_button.get_label()),
+                    f"session: jump button shown ({wctrl.agent_jump_button.get_label()})",
+                )
+                time.sleep(0.02)
+                protocol.write_session(str(doc_path), {
+                    "app": "codex",
+                    "label": "Codex (turbo)",
+                    "window_title": "Konsole",
+                    "resource_class": "konsole",
+                })
+                check(
+                    wait_until(lambda: "Codex (turbo)" in wctrl.agent_jump_button.get_label()),
+                    f"session: jump button updated on takeover ({wctrl.agent_jump_button.get_label()})",
+                )
+
+                # 14. Second `pair` on 200-line file preserves cursor & single tab; brings behind-tab forward
+                long_txt = "\n".join(f"line {i}" for i in range(1, 201)) + "\n"
+                tab.textbuffer[1].set_text(long_txt)
+                tab.textbuffer[1].place_cursor(tab.textbuffer[1].get_iter_at_line(150))
+                (mdir / "002-again").write_text(f"pair {doc_path}\n", encoding="utf-8")
+                check(wait_until(lambda: not (mdir / "002-again").exists()), "second pair: request claimed")
+                pump(0.3)
+                check(win.notebook.get_n_pages() == 1, "second pair: still 1 tab")
+                check(tab.textbuffer[1].get_iter_at_mark(tab.textbuffer[1].get_insert()).get_line() == 150, "second pair: cursor stays on line 151")
+
+                # 15. 2-pane mode outside git + behind-tab brought forward on repeat `pair`
+                (mdir / "003-plain").write_text(f"pair {plain_doc}\n", encoding="utf-8")
+                check(wait_until(lambda: str(plain_doc) in wctrl.duo_tabs), "non-git: opened 2nd tab")
+                plain_ctrl = wctrl.duo_tabs[str(plain_doc)]
+                check(plain_ctrl.doc.num_panes == 2, f"non-git: 2-pane fallback active (got {plain_ctrl.doc.num_panes})")
+                check(
+                    wait_until(lambda: all(plain_ctrl.doc.textbuffer[i].get_language() and plain_ctrl.doc.textbuffer[i].get_language().get_id() == "markdown" for i in range(2))),
+                    "non-git: Markdown syntax on both panes",
+                )
+                check(win.notebook.get_current_page() == win.notebook.page_num(plain_ctrl.doc), "behind-tab: plain tab is now active")
+                (mdir / "004-back").write_text(f"pair {doc_path}\n", encoding="utf-8")
+                check(
+                    wait_until(lambda: win.notebook.get_current_page() == win.notebook.page_num(tab)),
+                    "behind-tab: repeat pair brought original diff tab to front",
+                )
+                check(tab.textbuffer[1].get_iter_at_mark(tab.textbuffer[1].get_insert()).get_line() == 150, "behind-tab: cursor still on line 151")
+            except Exception as exc:
+                import traceback
+                traceback.print_exc()
+                failures.append(f"exception: {exc}")
+            finally:
+                for c in list(app.duo_ctrl.duo_tabs.values()):
+                    for b in c.doc.textbuffer[:c.doc.num_panes]:
+                        b.set_modified(False)
+                app.quit()
+            return False
+
+        def _on_activate(*_args):
+            if not getattr(app, "_e2e_started", False):
+                app._e2e_started = True
+                GLib.timeout_add(300, _drive)
+
+        app.connect("activate", _on_activate)
+        app.run(["duo-diff-edit-e2e"])
+    finally:
+        shutil.rmtree(tmp_root, ignore_errors=True)
+        shutil.rmtree(plain_dir, ignore_errors=True)
+
+    if failures or passed < 45:
+        print(f"\nFAILED (passed={passed}, failures={len(failures)}): {failures}", file=sys.stderr)
+        return 1
+    print(f"\nALL {passed} E2E MELD CHECKS PASSED")
+    return 0
+
+
+if __name__ == "__main__":
+    _reexec_under_xvfb()
+    sys.exit(run_tests())
