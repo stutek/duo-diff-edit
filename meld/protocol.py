@@ -414,11 +414,69 @@ def merge_agreed_into_index(proposal_text: str, working_text: str, index_text: s
 
 # --- Word-level diff helpers (for Shift+Alt+arrows) -----------------------------
 
+# Keep runs of spaces as single tokens so column padding never outscores real
+# words in SequenceMatcher, and normalize 2+-space runs to a sentinel during
+# alignment so padding-width shifts stay separate from adjacent changed words.
 _TOKEN_RE = re.compile(r"\w+|[^\w\s]+|[ \t]+", re.UNICODE)
 
 
 def _tokenize_line(line: str) -> List[Tuple[str, int, int]]:
     return [(m.group(0), m.start(), m.end()) for m in _TOKEN_RE.finditer(line)]
+
+
+def _norm_tok(tok: str) -> str:
+    return "  " if len(tok) >= 2 and tok.strip() == "" else tok
+
+
+def _tokenize_lines_block(lines: List[str], base_line: int) -> List[Tuple[str, Tuple[int, int], Tuple[int, int]]]:
+    """Tokenize a slice of lines into (text, (start_line, start_col), (end_line, end_col))."""
+    out: List[Tuple[str, Tuple[int, int], Tuple[int, int]]] = []
+    for idx, line in enumerate(lines):
+        ln = base_line + idx
+        for m in _TOKEN_RE.finditer(line):
+            out.append((m.group(0), (ln, m.start()), (ln, m.end())))
+        if idx + 1 < len(lines):
+            end_col = len(line)
+            out.append(("\n", (ln, end_col), (ln + 1, 0)))
+    return out
+
+
+def _trim_common_edges(
+    lines_a: List[str],
+    a0: Tuple[int, int],
+    a1: Tuple[int, int],
+    lines_b: List[str],
+    b0: Tuple[int, int],
+    b1: Tuple[int, int],
+) -> Tuple[Tuple[int, int], Tuple[int, int], Tuple[int, int], Tuple[int, int]]:
+    """Trim identical leading/trailing characters on single-line replacements."""
+    if a0[0] != a1[0] or b0[0] != b1[0]:
+        return a0, a1, b0, b1
+    la, lb = a0[0], b0[0]
+    if la >= len(lines_a) or lb >= len(lines_b):
+        return a0, a1, b0, b1
+    sa = lines_a[la][a0[1]:a1[1]]
+    sb = lines_b[lb][b0[1]:b1[1]]
+    if not sa or not sb:
+        return a0, a1, b0, b1
+    # Trim common leading/trailing whitespace only (keep whole changed words intact)
+    lead = 0
+    while lead < len(sa) and lead < len(sb) and sa[lead] == sb[lead] and sa[lead] in (" ", "\t"):
+        lead += 1
+    trail = 0
+    while (
+        trail < len(sa) - lead
+        and trail < len(sb) - lead
+        and sa[len(sa) - 1 - trail] == sb[len(sb) - 1 - trail]
+        and sa[len(sa) - 1 - trail] in (" ", "\t")
+    ):
+        trail += 1
+    return (
+        (la, a0[1] + lead),
+        (la, a1[1] - trail),
+        (lb, b0[1] + lead),
+        (lb, b1[1] - trail),
+    )
 
 
 def diff_words(lines_a: List[str], lines_b: List[str]) -> List[dict]:
@@ -441,7 +499,10 @@ def diff_words(lines_a: List[str], lines_b: List[str]) -> List[dict]:
                 toks_a = _tokenize_line(lines_a[la])
                 toks_b = _tokenize_line(lines_b[lb])
                 wsm = difflib.SequenceMatcher(
-                    None, [t[0] for t in toks_a], [t[0] for t in toks_b], autojunk=False
+                    None,
+                    [_norm_tok(t[0]) for t in toks_a],
+                    [_norm_tok(t[0]) for t in toks_b],
+                    autojunk=False,
                 )
                 for wtag, wi1, wi2, wj1, wj2 in wsm.get_opcodes():
                     if wtag == "equal":
@@ -450,10 +511,36 @@ def diff_words(lines_a: List[str], lines_b: List[str]) -> List[dict]:
                     a_end = toks_a[wi2 - 1][2] if wi2 > wi1 else a_start
                     b_start = toks_b[wj1][1] if wj1 < len(toks_b) else len(lines_b[lb])
                     b_end = toks_b[wj2 - 1][2] if wj2 > wj1 else b_start
-                    changes.append({
-                        "a": ((la, a_start), (la, a_end)),
-                        "b": ((lb, b_start), (lb, b_end)),
-                    })
+                    a0, a1, b0, b1 = _trim_common_edges(
+                        lines_a, (la, a_start), (la, a_end),
+                        lines_b, (lb, b_start), (lb, b_end),
+                    )
+                    if a0 == a1 and b0 == b1:
+                        continue
+                    changes.append({"a": (a0, a1), "b": (b0, b1)})
+        elif tag == "replace" and (i2 - i1) + (j2 - j1) <= 40:
+            # Uneven multi-line replace hunk: still diff word-by-word across the hunk
+            toks_a = _tokenize_lines_block(lines_a[i1:i2], i1)
+            toks_b = _tokenize_lines_block(lines_b[j1:j2], j1)
+            end_a = (max(i1, i2 - 1), len(lines_a[i2 - 1])) if i2 > i1 else (i1, 0)
+            end_b = (max(j1, j2 - 1), len(lines_b[j2 - 1])) if j2 > j1 else (j1, 0)
+            wsm = difflib.SequenceMatcher(
+                None,
+                [_norm_tok(t[0]) for t in toks_a],
+                [_norm_tok(t[0]) for t in toks_b],
+                autojunk=False,
+            )
+            for wtag, wi1, wi2, wj1, wj2 in wsm.get_opcodes():
+                if wtag == "equal":
+                    continue
+                a0 = toks_a[wi1][1] if wi1 < len(toks_a) else end_a
+                a1 = toks_a[wi2 - 1][2] if wi2 > wi1 else a0
+                b0 = toks_b[wj1][1] if wj1 < len(toks_b) else end_b
+                b1 = toks_b[wj2 - 1][2] if wj2 > wj1 else b0
+                a0, a1, b0, b1 = _trim_common_edges(lines_a, a0, a1, lines_b, b0, b1)
+                if a0 == a1 and b0 == b1:
+                    continue
+                changes.append({"a": (a0, a1), "b": (b0, b1)})
         else:
             a_end_line = max(i1, i2 - 1) if i2 > i1 else i1
             a_end_col = len(lines_a[a_end_line]) if i2 > i1 else 0

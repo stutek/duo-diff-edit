@@ -278,6 +278,35 @@ def run_tests() -> int:
                 check(ctrl.copy_word(0, 1), "words: copy Left -> Middle succeeded")
                 check(duo_meld._buffer_text(tab.textbuffer[1]).startswith("alpha BETA gamma delta"), "words: only delta copied to Middle")
 
+                # 9b. Real Alt+Shift+Right key dispatch + manual sub-selection + padded table row
+                padded_prop = "| ponudba v hrvaščini, odobrila Albina" + " " * 50 + "|\nsecond line prop\n"
+                padded_work = "| ponudba v hrvaščini" + " " * 67 + "|\nsecond line orig"
+                time.sleep(0.02)
+                protocol.atomic_write_private(prop_path, padded_prop)
+                tab.textbuffer[1].set_text(padded_work)
+                wait_until(lambda: "odobrila Albina" in duo_meld._buffer_text(tab.textbuffer[0]))
+                pump(0.2)
+                # Select ONLY "odobrila" on Left pane (pane 0) and dispatch real Alt+Shift+Right
+                buf0 = tab.textbuffer[0]
+                s_off = padded_prop.index("odobrila")
+                buf0.select_range(buf0.get_iter_at_line_offset(0, s_off), buf0.get_iter_at_line_offset(0, s_off + len("odobrila")))
+                tab.textview[0].grab_focus()
+                tab.focus_pane = tab.textview[0]
+                ev_r = Gdk.EventKey()
+                ev_r.type = Gdk.EventType.KEY_PRESS
+                ev_r.window = tab.textview[0].get_window(Gtk.TextWindowType.TEXT)
+                ev_r.keyval = Gdk.KEY_Right
+                ev_r.state = Gdk.ModifierType.MOD1_MASK | Gdk.ModifierType.SHIFT_MASK
+                ev_r.hardware_keycode = 114
+                check(not win.activate_key(ev_r), "Alt+Shift+Right: not hijacked by Meld window accelerator")
+                tab.textview[0].event(ev_r)
+                pump(0.15)
+                work_after = duo_meld._buffer_text(tab.textbuffer[1])
+                check(
+                    "odobrila" in work_after and "Albina" not in work_after and "second line orig" in work_after,
+                    f"Alt+Shift+Right: copied ONLY highlighted 'odobrila', not 'Albina' or line 2 ({work_after!r})",
+                )
+
                 # 10. Multi-step Undo/Redo across copies, typing, AND an intervening agent reload
                 protocol.git_stage_text(str(repo), "report.md", "u1\nu2\nu3\n")
                 ctrl._poll_git_index()

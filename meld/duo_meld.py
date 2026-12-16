@@ -511,10 +511,10 @@ def build_classes():
                         self.step_word(pane, -1)
                         return True
                     if key in (Gdk.KEY_Right, Gdk.KEY_KP_Right):
-                        self.copy_word(self.pane_proposal, self.pane_working)
+                        self.copy_word(self.pane_proposal, self.pane_working, active_pane=pane)
                         return True
                     if key in (Gdk.KEY_Left, Gdk.KEY_KP_Left):
-                        self.copy_word(self.pane_working, self.pane_proposal)
+                        self.copy_word(self.pane_working, self.pane_proposal, active_pane=pane)
                         return True
 
             if not self._is_pane_typing_blocked(pane):
@@ -809,10 +809,13 @@ def build_classes():
             self.mirrored = None
 
         def _iter_at(self, buf: Gtk.TextBuffer, pos: Tuple[int, int]) -> Gtk.TextIter:
-            line = min(pos[0], max(0, buf.get_line_count() - 1))
+            line = max(0, min(pos[0], max(0, buf.get_line_count() - 1)))
             it = buf.get_iter_at_line(line)
             if pos[1] > 0:
-                it.forward_chars(pos[1])
+                end = it.copy()
+                if not end.ends_line():
+                    end.forward_to_line_end()
+                it.set_line_offset(min(pos[1], end.get_line_offset()))
             return it
 
         def _word_changes(self) -> List[dict]:
@@ -824,6 +827,15 @@ def build_classes():
             buf = self.doc.textbuffer[pane]
             it = buf.get_iter_at_mark(buf.get_insert())
             return (it.get_line(), it.get_line_offset())
+
+        def _selection_range(self, pane: int) -> Tuple[Tuple[int, int], Tuple[int, int]]:
+            buf = self.doc.textbuffer[pane]
+            bounds = buf.get_selection_bounds()
+            if bounds:
+                s, e = bounds
+                return ((s.get_line(), s.get_line_offset()), (e.get_line(), e.get_line_offset()))
+            cur = self._cursor_pos(pane)
+            return (cur, cur)
 
         def step_word(self, pane: int, direction: int) -> Optional[dict]:
             self._clear_word_mirror()
@@ -869,49 +881,85 @@ def build_classes():
             }
             return chosen
 
-        def copy_word(self, src_pane: int, dst_pane: int) -> bool:
+        def copy_word(self, src_pane: int, dst_pane: int, active_pane: Optional[int] = None) -> bool:
             if dst_pane == self.pane_proposal and self._busy:
                 return False
             changes = self._word_changes()
             if not changes:
                 return False
-            active_pane = (
-                self.pane_proposal
-                if self.doc.focus_pane is self.doc.textview[self.pane_proposal]
-                else self.pane_working
-            )
+            if active_pane is None:
+                active_pane = (
+                    self.pane_proposal
+                    if self.doc.focus_pane is self.doc.textview[self.pane_proposal]
+                    else self.pane_working
+                )
             side = "a" if active_pane == self.pane_proposal else "b"
-            cur = self._cursor_pos(active_pane)
+            sel_start, sel_end = self._selection_range(active_pane)
+            has_sel = sel_start != sel_end
 
-            hit = None
-            for ch in changes:
-                if ch[side][0] <= cur <= ch[side][1]:
-                    hit = ch
-                    break
-            if hit is None:
+            # Match changes overlapping the selection (or containing the cursor when empty)
+            if has_sel:
+                hits = [
+                    ch for ch in changes
+                    if (ch[side][0] < sel_end and ch[side][1] > sel_start)
+                    or (ch[side][0] == ch[side][1] and sel_start <= ch[side][0] <= sel_end)
+                ]
+            else:
+                hits = [ch for ch in changes if ch[side][0] <= sel_start <= ch[side][1]]
+            if not hits:
                 return False
 
             src_side = "a" if src_pane == self.pane_proposal else "b"
             dst_side = "b" if src_side == "a" else "a"
             sbuf, dbuf = self.doc.textbuffer[src_pane], self.doc.textbuffer[dst_pane]
-            s_text = sbuf.get_text(
-                self._iter_at(sbuf, hit[src_side][0]),
-                self._iter_at(sbuf, hit[src_side][1]),
-                True,
-            )
-            ds = self._iter_at(dbuf, hit[dst_side][0])
-            de = self._iter_at(dbuf, hit[dst_side][1])
+
+            # If the user manually selected a strictly smaller fragment on the source pane
+            # inside a single insertion/change, copy ONLY that highlighted fragment.
+            if has_sel and active_pane == src_pane and len(hits) == 1:
+                h = hits[0]
+                if (h[src_side][0] <= sel_start and sel_end <= h[src_side][1]) and (
+                    sel_start > h[src_side][0] or sel_end < h[src_side][1]
+                ):
+                    s_text = sbuf.get_text(self._iter_at(sbuf, sel_start), self._iter_at(sbuf, sel_end), True)
+                    dbuf.begin_user_action()
+                    if h[dst_side][0] == h[dst_side][1]:
+                        dbuf.insert(self._iter_at(dbuf, h[dst_side][0]), s_text)
+                    else:
+                        ds = self._iter_at(dbuf, h[dst_side][0])
+                        de = self._iter_at(dbuf, h[dst_side][1])
+                        dbuf.delete(ds, de)
+                        dbuf.insert(self._iter_at(dbuf, h[dst_side][0]), s_text)
+                    dbuf.end_user_action()
+                    line_no = h["b"][0][0] + 1
+                    if dst_pane == self.pane_proposal:
+                        self._persist_proposal()
+                        protocol.emit_event(f"PREFER {line_no}-{line_no}", self.user_file)
+                    else:
+                        protocol.emit_event(f"ACCEPT {line_no}-{line_no}", self.user_file)
+                    self._clear_word_mirror()
+                    return True
+
+            # Apply matched word changes in reverse order so earlier offsets stay valid
             dbuf.begin_user_action()
-            dbuf.delete(ds, de)
-            dbuf.insert(self._iter_at(dbuf, hit[dst_side][0]), s_text)
+            for h in reversed(hits):
+                s_text = sbuf.get_text(
+                    self._iter_at(sbuf, h[src_side][0]),
+                    self._iter_at(sbuf, h[src_side][1]),
+                    True,
+                )
+                ds = self._iter_at(dbuf, h[dst_side][0])
+                de = self._iter_at(dbuf, h[dst_side][1])
+                dbuf.delete(ds, de)
+                dbuf.insert(self._iter_at(dbuf, h[dst_side][0]), s_text)
             dbuf.end_user_action()
 
-            line_no = hit["b"][0][0] + 1
+            first_line = min(h["b"][0][0] for h in hits) + 1
+            last_line = max(h["b"][1][0] for h in hits) + 1
             if dst_pane == self.pane_proposal:
                 self._persist_proposal()
-                protocol.emit_event(f"PREFER {line_no}-{line_no}", self.user_file)
+                protocol.emit_event(f"PREFER {first_line}-{last_line}", self.user_file)
             else:
-                protocol.emit_event(f"ACCEPT {line_no}-{line_no}", self.user_file)
+                protocol.emit_event(f"ACCEPT {first_line}-{last_line}", self.user_file)
             self._clear_word_mirror()
             self.step_word(active_pane, 1)
             return True

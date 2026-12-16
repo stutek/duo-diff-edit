@@ -140,6 +140,20 @@ class ProtocolTest(unittest.TestCase):
         self.assertEqual(len(ins), 1)
         self.assertEqual(ins[0]["b"][0], ins[0]["b"][1])
 
+        # Aligned Markdown table padding spaces must NOT glue onto adjacent changed words
+        t_a = ["| ponudba v hrvaščini" + " " * 90 + "|"]
+        t_b = ["| ponudba v hrvaščini ali italijanščini" + " " * 72 + "|"]
+        tc = protocol.diff_words(t_a, t_b)
+        self.assertEqual(len(tc), 1)
+        b0, b1 = tc[0]["b"]
+        self.assertEqual(t_b[0][b0[1]:b1[1]], " ali italijanščini")
+
+        # Uneven multi-line replace hunk still splits into word-level changes (not whole block)
+        u_a = ["first OLD line", "extra line"]
+        u_b = ["first NEW line"]
+        uc = protocol.diff_words(u_a, u_b)
+        self.assertTrue(any(u_a[c["a"][0][0]][c["a"][0][1]:c["a"][1][1]] == "OLD" for c in uc))
+
     def test_merge_agreed_into_index(self):
         merged, spans = protocol.merge_agreed_into_index(
             proposal_text="one\nTWO\nthree\n",
