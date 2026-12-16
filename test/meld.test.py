@@ -272,6 +272,30 @@ class ProtocolTest(unittest.TestCase):
         self.assertIsNone(protocol.table_padding_adjustment("| a | b |", "| ab | b |", 2, 4, "a"))
         self.assertIsNone(protocol.table_padding_adjustment("hello world", "hello earth", 6, 11, "world"))
 
+    def test_recovery_write_read_staleness_and_clear(self):
+        rdir = self.base / "recovery"
+        doc = self.base / "notes.md"
+        doc.write_text("original on disk\n", encoding="utf-8")
+        # Write newer unsaved recovery
+        time.sleep(0.02)
+        self.assertTrue(protocol.write_recovery(str(doc), "unsaved edits\n", base=rdir))
+        rec_path = protocol.recovery_of(str(doc), base=rdir)
+        self.assertIsNotNone(rec_path)
+        self.assertEqual(os.stat(rec_path).st_mode & 0o777, 0o600)
+        self.assertEqual(protocol.read_recovery(str(doc), base=rdir), "unsaved edits\n")
+
+        # If disk file is updated externally AFTER recovery, stale recovery is ignored & cleaned
+        time.sleep(0.02)
+        doc.write_text("externally updated\n", encoding="utf-8")
+        self.assertIsNone(protocol.read_recovery(str(doc), base=rdir))
+        self.assertFalse(rec_path.exists())
+
+        # Clear removes recovery file cleanly
+        time.sleep(0.02)
+        self.assertTrue(protocol.write_recovery(str(doc), "more edits\n", base=rdir))
+        protocol.clear_recovery(str(doc), base=rdir)
+        self.assertFalse(rec_path.exists())
+
 
 if __name__ == "__main__":
     unittest.main()

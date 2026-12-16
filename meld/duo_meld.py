@@ -293,6 +293,9 @@ def build_classes():
             self._on_working_scrolled = on_working_scrolled
             self._suppress_preview_scroll_until = 0.0
             self._preview_change_timer: Optional[int] = None
+            self._recovery_timer: Optional[int] = None
+            self._recovery_checked = False
+            self.recovered_on_load = False
             self.pane_proposal = 0
             self.pane_working = 1
             self.pane_git = 2 if (git_root and git_rel and git_shadow) else None
@@ -426,6 +429,9 @@ def build_classes():
             if self._preview_change_timer is not None and ctx.find_source_by_id(self._preview_change_timer) is not None:
                 GLib.source_remove(self._preview_change_timer)
                 self._preview_change_timer = None
+            if self._recovery_timer is not None and ctx.find_source_by_id(self._recovery_timer) is not None:
+                GLib.source_remove(self._recovery_timer)
+                self._recovery_timer = None
             for tid in list(self._pad_timers.values()):
                 if ctx.find_source_by_id(tid) is not None:
                     GLib.source_remove(tid)
@@ -469,10 +475,51 @@ def build_classes():
                         e_it = buf.get_iter_at_line_offset(line_no, e_col)
                         buf.apply_tag(ptag, s_it, e_it)
 
+        def flush_recovery(self) -> bool:
+            """Persist unsaved Working edits to a private recovery copy (or clear if clean)."""
+            buf = self.doc.textbuffer[self.pane_working]
+            if buf.get_modified():
+                return protocol.write_recovery(self.user_file, _buffer_text(buf))
+            protocol.clear_recovery(self.user_file)
+            return False
+
+        def _restore_recovery_if_any(self) -> bool:
+            rec = protocol.read_recovery(self.user_file)
+            if rec is None:
+                return False
+            wbuf = self.doc.textbuffer[self.pane_working]
+            if _buffer_text(wbuf) == rec:
+                return False
+            self.doc._disconnect_buffer_handlers()
+            try:
+                wbuf.set_text(_text_for_buffer(wbuf, rec))
+                wbuf.set_modified(True)
+            finally:
+                self._connect_buffer_handlers()
+            self.recovered_on_load = True
+            self.doc.refresh_comparison()
+            if self._is_markdown:
+                self._refresh_table_pad_collapse(self.pane_working)
+            if self._on_working_changed is not None:
+                self._on_working_changed(self)
+            return False
+
         def _on_working_buffer_changed(self, *_args) -> None:
+            ctx = GLib.MainContext.default()
+            # Debounced crash/restart recovery backup while Working buffer is modified
+            if self.doc.textbuffer[self.pane_working].get_modified():
+                if self._recovery_timer is not None and ctx.find_source_by_id(self._recovery_timer) is not None:
+                    GLib.source_remove(self._recovery_timer)
+
+                def _save_rec():
+                    self._recovery_timer = None
+                    self.flush_recovery()
+                    return False
+
+                self._recovery_timer = GLib.timeout_add(800, _save_rec)
+
             if self._on_working_changed is None:
                 return
-            ctx = GLib.MainContext.default()
             if self._preview_change_timer is not None and ctx.find_source_by_id(self._preview_change_timer) is not None:
                 GLib.source_remove(self._preview_change_timer)
 
@@ -527,6 +574,9 @@ def build_classes():
             if self._busy:
                 self.doc.textview[self.pane_proposal].set_editable(False)
             GLib.idle_add(self._apply_all_languages)
+            if not self._recovery_checked:
+                self._recovery_checked = True
+                GLib.idle_add(self._restore_recovery_if_any)
 
         def _apply_pane_labels(self) -> None:
             base = os.path.basename(self.user_file)
@@ -602,6 +652,20 @@ def build_classes():
                     if key in (Gdk.KEY_Left, Gdk.KEY_KP_Left) and pane in (self.pane_proposal, self.pane_working):
                         self.doc.keymask = 0
                         self.copy_word(self.pane_working, self.pane_proposal, active_pane=pane)
+                        return True
+
+            # Whole-block transfers: Alt+Right accepts Left->Middle from Left OR Middle (and stages
+            # Middle->Right when Left==Middle); Ctrl+Alt+Right always stages Middle->Right;
+            # Alt+Left prefers Middle->Left from Left OR Middle.
+            if (state & Gdk.ModifierType.MOD1_MASK) and not (state & Gdk.ModifierType.SHIFT_MASK):
+                if key in (Gdk.KEY_Right, Gdk.KEY_KP_Right):
+                    self.doc.keymask = 0
+                    self.push_block_right(pane, stage_only=bool(state & Gdk.ModifierType.CONTROL_MASK))
+                    return True
+                if key in (Gdk.KEY_Left, Gdk.KEY_KP_Left) and not (state & Gdk.ModifierType.CONTROL_MASK):
+                    if pane in (self.pane_proposal, self.pane_working):
+                        self.doc.keymask = 0
+                        self.push_block_left(pane)
                         return True
 
             if not self._is_pane_typing_blocked(pane):
@@ -867,6 +931,34 @@ def build_classes():
                 if self._persist_git_index():
                     protocol.emit_event(f"STAGE {first}-{last}", self.user_file)
 
+        def _chunk_at_cursor(self, pane: int, src: int, dst: int):
+            line = self._cursor_pos(pane)[0]
+            chunk_idx = self.doc.linediffer.locate_chunk(pane, line)[0]
+            if chunk_idx is None:
+                return None
+            return self.doc.linediffer.get_chunk(chunk_idx, src, dst)
+
+        def push_block_right(self, pane: int, *, stage_only: bool = False) -> bool:
+            if not stage_only and pane in (self.pane_proposal, self.pane_working):
+                chunk = self._chunk_at_cursor(pane, self.pane_proposal, self.pane_working)
+                if chunk is not None:
+                    self.replace_chunk(self.pane_proposal, self.pane_working, chunk)
+                    return True
+            if self.pane_git is not None:
+                chunk = self._chunk_at_cursor(pane, self.pane_working, self.pane_git)
+                if chunk is not None:
+                    self.replace_chunk(self.pane_working, self.pane_git, chunk)
+                    return True
+            return False
+
+        def push_block_left(self, pane: int) -> bool:
+            if pane in (self.pane_proposal, self.pane_working):
+                chunk = self._chunk_at_cursor(pane, self.pane_working, self.pane_proposal)
+                if chunk is not None:
+                    self.replace_chunk(self.pane_working, self.pane_proposal, chunk)
+                    return True
+            return False
+
         # --- Save hooks ---------------------------------------------------------
 
         def save_file(self, pane, saveas=False, force_overwrite=False):
@@ -885,6 +977,7 @@ def build_classes():
             self._orig_file_saved_cb(saver, result, user_data)
             pane = user_data[0]
             if pane == self.pane_working and not self.doc.textbuffer[pane].get_modified():
+                protocol.clear_recovery(self.user_file)
                 protocol.emit_event("SAVE manual right", self.user_file)
 
         # --- Word-by-word navigation & copy (Shift+Alt+arrows) ------------------
@@ -1604,7 +1697,9 @@ def build_classes():
 
         def do_startup(self):
             MeldApp.do_startup(self)
-            # Free Shift+Alt+Left/Right from Meld's whole-block pull so Duo's word-by-word copy receives them
+            # Free Alt+Left/Right and Shift+Alt+Left/Right so Duo handles 3-pane block & word transfers from any pane
+            self.set_accels_for_action("view.file-push-left", [])
+            self.set_accels_for_action("view.file-push-right", [])
             self.set_accels_for_action("view.file-pull-left", [])
             self.set_accels_for_action("view.file-pull-right", [])
             if self.watch_mailbox:
@@ -1614,7 +1709,17 @@ def build_classes():
                 protocol.prepare_private_dir(protocol.busy_dir())
                 protocol.prepare_private_dir(protocol.git_cache_dir())
                 protocol.prepare_private_dir(protocol.sessions_dir())
+                protocol.prepare_private_dir(protocol.recovery_dir())
                 self._mailbox_timer = GLib.timeout_add(400, self.poll_mailbox)
+
+        def flush_all_recoveries(self) -> int:
+            if self.duo_ctrl is None:
+                return 0
+            count = 0
+            for ctrl in list(self.duo_ctrl.duo_tabs.values()):
+                if ctrl.flush_recovery():
+                    count += 1
+            return count
 
         def do_command_line(self, command_line):
             args = command_line.get_arguments()[1:]
@@ -1692,11 +1797,18 @@ def main(argv: Optional[List[str]] = None) -> int:
         watch_mailbox=not opts.no_mailbox,
         auto_preview=not opts.no_preview,
     )
+    def _graceful_exit(*_args):
+        app.flush_all_recoveries()
+        app.quit()
+        return False
+
     try:
         from gi.repository import GLibUnix
-        GLibUnix.signal_add(GLib.PRIORITY_DEFAULT, signal.SIGINT, lambda *_a: app.quit())
+        GLibUnix.signal_add(GLib.PRIORITY_DEFAULT, signal.SIGINT, _graceful_exit)
+        GLibUnix.signal_add(GLib.PRIORITY_DEFAULT, signal.SIGTERM, _graceful_exit)
     except (ImportError, AttributeError):
-        GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGINT, lambda *_a: app.quit())
+        GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGINT, _graceful_exit)
+        GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGTERM, _graceful_exit)
     return app.run([sys.argv[0], *opts.files])
 
 

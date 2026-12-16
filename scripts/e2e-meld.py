@@ -191,7 +191,7 @@ def run_tests() -> int:
                 # 4. Read-only typing guard on Left (proposal) & Right (git index), navigation still allowed
                 check(ctrl._on_duo_key_press(tab.textview[0], make_key_event(Gdk.KEY_x), 0) is True, "readonly: typing blocked on Left pane")
                 check(ctrl._on_duo_key_press(tab.textview[0], make_key_event(Gdk.KEY_Down), 0) is False, "readonly: arrow navigation allowed on Left pane")
-                check(ctrl._on_duo_key_press(tab.textview[0], make_key_event(Gdk.KEY_Right, Gdk.ModifierType.MOD1_MASK), 0) is False, "readonly: Alt+Right allowed on Left pane")
+                check(ctrl._on_duo_key_press(tab.textview[0], make_key_event(Gdk.KEY_Down, Gdk.ModifierType.MOD1_MASK), 0) is False, "readonly: Alt+Down navigation allowed on Left pane")
                 check(ctrl._on_duo_key_press(tab.textview[2], make_key_event(Gdk.KEY_x), 2) is True, "readonly: typing blocked on Right (git index) pane")
 
                 # 5. BUSY freeze + BUSY-ACK + thaw + stale BUSY ignored + stays readonly after thaw
@@ -438,6 +438,11 @@ def run_tests() -> int:
                     pump(0.2)
                     top_after = ctrl.working_top_line()
                     check(top_after > top_before, f"preview -> meld scroll sync moved Working pane ({top_before} -> {top_after})")
+                    # Preview zoom via Ctrl++ / Ctrl+- / Ctrl+0
+                    check(wctrl.preview_win._on_key_press(None, make_key_event(Gdk.KEY_plus, Gdk.ModifierType.CONTROL_MASK)) is True, "preview: Ctrl++ handled")
+                    check(abs(wctrl.preview_win.webview.get_zoom_level() - 1.1) < 0.02, f"preview: zoom increased to 1.1 ({wctrl.preview_win.webview.get_zoom_level():.2f})")
+                    check(wctrl.preview_win._on_key_press(None, make_key_event(Gdk.KEY_0, Gdk.ModifierType.CONTROL_MASK)) is True, "preview: Ctrl+0 handled")
+                    check(abs(wctrl.preview_win.webview.get_zoom_level() - 1.0) < 0.02, "preview: zoom reset to 1.0")
                     # Closing/hiding preview keeps main app alive and toggles button off
                     wctrl.preview_win.hide()
                     pump(0.1)
@@ -487,6 +492,44 @@ def run_tests() -> int:
                 tab.keymask = 1
                 wctrl._on_window_focus_out()
                 check(tab.keymask == 0, "keymask: focus-out clears stuck Shift Delete (X) mode")
+
+                # 18. Whole-block Alt+Right from Middle pane (Accept Left->Middle, then Stage Middle->Right)
+                blk_left = "alpha proposal\nbeta same\n"
+                blk_mid = "alpha working\nbeta same\n"
+                tab.textbuffer[0].set_text(blk_left.rstrip("\n"))
+                tab.textbuffer[1].set_text(blk_mid.rstrip("\n"))
+                tab.textbuffer[2].set_text(blk_mid.rstrip("\n"))
+                ctrl._persist_git_index()
+                tab.refresh_comparison()
+                pump(0.2)
+                tab.textbuffer[1].place_cursor(tab.textbuffer[1].get_iter_at_line(0))
+                check(ctrl.push_block_right(1, stage_only=False), "block: Alt+Right from Middle accepted Left -> Middle")
+                pump(0.1)
+                check(duo_meld._buffer_text(tab.textbuffer[1]) == blk_left, "block: Working now matches Proposal")
+                check(ctrl.push_block_right(1, stage_only=True), "block: Ctrl+Alt+Right staged Middle -> Right")
+                pump(0.1)
+                idx_blk, _ = protocol.git_index_text(str(repo), "report.md")
+                check(idx_blk == blk_left, "block: git index matches Working after Ctrl+Alt+Right")
+
+                # 19. Unsaved Working-pane recovery across SIGTERM/restart
+                rec_doc = repo / "recover.md"
+                rec_doc.write_text("# Disk baseline\n", encoding="utf-8")
+                time.sleep(0.02)
+                unsaved_txt = "# Disk baseline\nUnsaved work preserved across restart\n"
+                check(protocol.write_recovery(str(rec_doc), unsaved_txt), "recovery: wrote private recovery file")
+                rec_ctrl = wctrl.open_duo_pair(str(rec_doc))
+                check(
+                    wait_until(lambda: duo_meld._buffer_text(rec_ctrl.doc.textbuffer[1]) == unsaved_txt),
+                    "recovery: reopening file restored unsaved Working text",
+                )
+                check(rec_ctrl.doc.textbuffer[1].get_modified(), "recovery: restored Working buffer marked modified")
+                rec_ctrl.doc.save_file(1)
+                rec_path = protocol.recovery_of(str(rec_doc))
+                check(
+                    wait_until(lambda: rec_path is not None and not rec_path.exists()),
+                    "recovery: manual save wrote disk and removed recovery file",
+                )
+                check(rec_doc.read_text(encoding="utf-8") == unsaved_txt, "recovery: saved text matches recovered edits")
             except Exception as exc:
                 import traceback
                 traceback.print_exc()

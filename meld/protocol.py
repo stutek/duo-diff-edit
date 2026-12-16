@@ -61,6 +61,10 @@ def sessions_dir() -> pathlib.Path:
     return runtime_base() / "duo-diff-edit-sessions"
 
 
+def recovery_dir() -> pathlib.Path:
+    return runtime_base() / "duo-diff-edit-recovery"
+
+
 def prepare_private_dir(path: pathlib.Path) -> Optional[str]:
     """Create or verify a user-private directory (0700, no symlink, owned by uid).
 
@@ -126,6 +130,68 @@ def git_shadow_of(user_file: str, base: Optional[pathlib.Path] = None) -> Option
 def session_of(user_file: str, base: Optional[pathlib.Path] = None) -> Optional[pathlib.Path]:
     p = safe_under(base or sessions_dir(), user_file)
     return pathlib.Path(f"{p}.json") if p is not None else None
+
+
+def recovery_of(user_file: str, base: Optional[pathlib.Path] = None) -> Optional[pathlib.Path]:
+    return safe_under(base or recovery_dir(), user_file)
+
+
+def write_recovery(user_file: str, text: str, base: Optional[pathlib.Path] = None) -> bool:
+    """Persist an unsaved Working-pane copy privately (0700 dir, 0600 atomic file)."""
+    root = base or recovery_dir()
+    if prepare_private_dir(root):
+        return False
+    target = recovery_of(user_file, base=root)
+    if target is None:
+        return False
+    try:
+        atomic_write_private(target, text)
+        return True
+    except OSError:
+        return False
+
+
+def clear_recovery(user_file: str, base: Optional[pathlib.Path] = None) -> None:
+    target = recovery_of(user_file, base=base)
+    if target is None:
+        return
+    try:
+        target.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def read_recovery(user_file: str, base: Optional[pathlib.Path] = None) -> Optional[str]:
+    """Return unsaved recovery text if private, regular, newer than disk, and different."""
+    root = base or recovery_dir()
+    if not root.exists() or prepare_private_dir(root):
+        return None
+    target = recovery_of(user_file, base=root)
+    if target is None:
+        return None
+    try:
+        rst = os.lstat(target)
+    except OSError:
+        return None
+    if not stat.S_ISREG(rst.st_mode):
+        return None
+    try:
+        disk_path = pathlib.Path(user_file)
+        if disk_path.exists():
+            dst = os.stat(disk_path)
+            if rst.st_mtime_ns <= dst.st_mtime_ns:
+                clear_recovery(user_file, base=root)
+                return None
+            disk_text = disk_path.read_text(encoding="utf-8", errors="replace")
+        else:
+            disk_text = None
+        rec_text = target.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    if disk_text is not None and rec_text == disk_text:
+        clear_recovery(user_file, base=root)
+        return None
+    return rec_text
 
 
 def is_safe_jump_url(url: str) -> bool:

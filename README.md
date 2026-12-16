@@ -30,9 +30,9 @@ Files outside a git repository open cleanly in 2-pane mode (`Proposal | Working`
 
 | Action                                     | Mouse                           | Keys                     |
 | ------------------------------------------ | ------------------------------- | ------------------------ |
-| Accept proposal block (Left → Middle)      | `→` in left divider             | `Alt+→`                  |
-| Prefer your block (Middle → Left)          | `←` in left divider             | `Alt+←`                  |
-| Stage block into git index (Middle → Right)| `→` in right divider            | `Alt+→` (on right pane)  |
+| Accept proposal block (Left → Middle)      | `→` in left divider             | `Alt+→` (from Left or Middle) |
+| Prefer your block (Middle → Left)          | `←` in left divider             | `Alt+←` (from Left or Middle) |
+| Stage block into git index (Middle → Right)| `→` in right divider            | `Ctrl+Alt+→` (or `Alt+→` when Left == Middle) |
 | Insert block above / below                 | `Ctrl` + click divider arrow    | —                        |
 | Step to next / previous changed block      | `↑` / `↓` in header             | `Alt+↓` / `Alt+↑`        |
 | Step to next / previous changed word       | —                               | `Shift+Alt+↓` / `Shift+Alt+↑` |

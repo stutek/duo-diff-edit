@@ -378,9 +378,10 @@ def create_preview_window(
     """Create the second Gtk.Window hosting WebKit2.WebView for synced Markdown preview."""
     import gi
 
+    gi.require_version("Gdk", "3.0")
     gi.require_version("Gtk", "3.0")
     gi.require_version("WebKit2", "4.1")
-    from gi.repository import Gio, GLib, Gtk, WebKit2
+    from gi.repository import Gdk, Gio, GLib, Gtk, WebKit2
 
     class DuoPreviewWindow:
         def __init__(self):
@@ -427,9 +428,52 @@ def create_preview_window(
             self.webview.set_settings(settings)
             self.webview.connect("load-changed", self._on_load_changed)
             self.webview.connect("decide-policy", self._on_decide_policy)
+            self.webview.connect("scroll-event", self._on_scroll_event)
 
             self.window.add(self.webview)
+            self.window.connect("key-press-event", self._on_key_press)
             self.window.connect("delete-event", self._on_delete_event)
+
+        def adjust_zoom(self, delta: float) -> float:
+            cur = float(self.webview.get_zoom_level())
+            nxt = round(max(0.5, min(3.0, cur + delta)), 2)
+            self.webview.set_zoom_level(nxt)
+            return nxt
+
+        def reset_zoom(self) -> float:
+            self.webview.set_zoom_level(1.0)
+            return 1.0
+
+        def _on_key_press(self, _win, event) -> bool:
+            state = event.state & Gtk.accelerator_get_default_mod_mask()
+            if state & Gdk.ModifierType.CONTROL_MASK:
+                if event.keyval in (Gdk.KEY_plus, Gdk.KEY_equal, Gdk.KEY_KP_Add):
+                    self.adjust_zoom(0.1)
+                    return True
+                if event.keyval in (Gdk.KEY_minus, Gdk.KEY_underscore, Gdk.KEY_KP_Subtract):
+                    self.adjust_zoom(-0.1)
+                    return True
+                if event.keyval in (Gdk.KEY_0, Gdk.KEY_KP_0):
+                    self.reset_zoom()
+                    return True
+            return False
+
+        def _on_scroll_event(self, _webview, event) -> bool:
+            state = event.state & Gtk.accelerator_get_default_mod_mask()
+            if not (state & Gdk.ModifierType.CONTROL_MASK):
+                return False
+            if event.direction == Gdk.ScrollDirection.UP:
+                self.adjust_zoom(0.1)
+                return True
+            if event.direction == Gdk.ScrollDirection.DOWN:
+                self.adjust_zoom(-0.1)
+                return True
+            if event.direction == Gdk.ScrollDirection.SMOOTH:
+                ok, _dx, dy = event.get_scroll_deltas()
+                if ok and dy != 0:
+                    self.adjust_zoom(0.1 if dy < 0 else -0.1)
+                    return True
+            return False
 
         def _on_sync_toggled(self, btn) -> None:
             self.sync_enabled = btn.get_active()
