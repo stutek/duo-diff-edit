@@ -169,6 +169,12 @@ def run_tests() -> int:
                 check(langs == ["markdown", "markdown", "markdown"], f"syntax: Markdown on all 3 panes ({langs})")
                 wraps = [tab.textview[i].get_wrap_mode() == Gtk.WrapMode.WORD_CHAR and bool(tab.textview[i].props.wrap_mode_bool) for i in range(3)]
                 check(all(wraps), f"word wrap: ON by default after realize on all 3 panes ({wraps})")
+                lnums = [tab.textview[i].get_show_line_numbers() for i in range(3)]
+                check(all(lnums), f"line numbers: ON by default on all 3 panes ({lnums})")
+                lm_widths = [w.get_size_request().width for w in tab.linkmap]
+                ag_widths = [w.get_size_request().width for w in tab.actiongutter]
+                check(all(w == duo_meld.LINKMAP_WIDTH for w in lm_widths), f"narrow dividers: LinkMap width={lm_widths}")
+                check(all(w == duo_meld.ACTIONGUTTER_WIDTH for w in ag_widths), f"narrow dividers: ActionGutter width={ag_widths}")
                 check(tab.props.lock_scrolling is False, "scroll sync: panes synchronized by default (Meld lock_scrolling=False)")
 
                 # 3. Silent reload of Left pane preserves Working cursor and shows no reload banner
@@ -388,6 +394,25 @@ def run_tests() -> int:
                     "behind-tab: repeat pair brought original diff tab to front",
                 )
                 check(tab.textbuffer[1].get_iter_at_mark(tab.textbuffer[1].get_insert()).get_line() == 150, "behind-tab: cursor still on line 151")
+
+                # 16. Second Preview window (WebKit2 in same DuoApp) + bidirectional scroll sync
+                import preview as md_preview
+                if md_preview.webkit_available():
+                    wctrl.preview_button.set_active(True)
+                    check(wait_until(lambda: wctrl.preview_win is not None and wctrl.preview_win.is_visible()), "preview: 2nd Gtk.Window opened inside DuoApp")
+                    check(len(app.get_windows()) == 2, f"preview: 2 windows in same DuoApp ({len(app.get_windows())})")
+                    # Preview -> Meld scroll sync: jumping preview to line 80 moves Working pane
+                    ctrl.scroll_working_to_line(0)
+                    pump(0.1)
+                    top_before = ctrl.working_top_line()
+                    wctrl.preview_win.on_scroll_line(80)
+                    pump(0.2)
+                    top_after = ctrl.working_top_line()
+                    check(top_after > top_before, f"preview -> meld scroll sync moved Working pane ({top_before} -> {top_after})")
+                    # Closing/hiding preview keeps main app alive and toggles button off
+                    wctrl.preview_win.hide()
+                    pump(0.1)
+                    check(not wctrl.preview_button.get_active(), "preview: hiding preview unchecked header button")
             except Exception as exc:
                 import traceback
                 traceback.print_exc()

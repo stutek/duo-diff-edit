@@ -40,9 +40,12 @@ if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 
 import protocol  # noqa: E402
+import preview as md_preview  # noqa: E402
 
 APP_ID = "io.github.stutek.DuoDiffEdit"
 APP_NAME = "Duo Diff Edit"
+LINKMAP_WIDTH = 18       # Meld default is 50 px
+ACTIONGUTTER_WIDTH = 16  # Meld default is 20 px
 
 # Set Wayland app_id / X11 WM_CLASS immediately before any GTK/GDK display init
 GLib.set_prgname(APP_ID)
@@ -281,7 +284,10 @@ def build_classes():
             git_shadow: Optional[pathlib.Path] = None,
             proposal_read_only: bool = True,
             wrap_lines: bool = True,
+            show_line_numbers: bool = True,
             on_session_changed: Optional[Callable[[], None]] = None,
+            on_working_changed: Optional[Callable[["DuoDiffController"], None]] = None,
+            on_working_scrolled: Optional[Callable[["DuoDiffController", int], None]] = None,
         ):
             self.doc = doc
             self.user_file = os.path.abspath(user_file)
@@ -291,6 +297,10 @@ def build_classes():
             self.git_shadow = git_shadow
             self.proposal_read_only = proposal_read_only
             self._on_session_changed = on_session_changed
+            self._on_working_changed = on_working_changed
+            self._on_working_scrolled = on_working_scrolled
+            self._suppress_preview_scroll_until = 0.0
+            self._preview_change_timer: Optional[int] = None
             self.pane_proposal = 0
             self.pane_working = 1
             self.pane_git = 2 if (git_root and git_rel and git_shadow) else None
@@ -340,17 +350,30 @@ def build_classes():
                     tv.connect("paste-clipboard", self._on_guarded_clipboard, i)
                     tv.connect("cut-clipboard", self._on_guarded_clipboard, i)
 
-            if wrap_lines:
-                # MeldSourceView.do_realize() binds wrap-mode from GSettings and shares
-                # wrap-mode-bool across all panes; apply WORD_CHAR once mapped/idle so
-                # all panes stay wrapped by default while remaining toggleable per tab.
-                def _apply_wrap(*_args):
-                    for idx in range(doc.num_panes):
-                        doc.textview[idx].set_wrap_mode(Gtk.WrapMode.WORD_CHAR)
-                    return False
+            # Narrow Meld's grey dividers (LinkMap 50->18 px, ActionGutter 20->16 px) for more editor width
+            for lm_widget in getattr(doc, "linkmap", ()):
+                lm_widget.set_size_request(LINKMAP_WIDTH, -1)
+            for gutter in getattr(doc, "actiongutter", ()):
+                gutter.set_size_request(ACTIONGUTTER_WIDTH, -1)
 
-                doc.connect_after("map", _apply_wrap)
-                GLib.idle_add(_apply_wrap)
+            # Hook Working pane edits and scroll for the synced Markdown Preview window
+            doc.textbuffer[self.pane_working].connect("changed", self._on_working_buffer_changed)
+            w_adj = doc.scrolledwindow[self.pane_working].get_vadjustment()
+            if w_adj is not None:
+                w_adj.connect("value-changed", self._on_working_vscroll)
+
+            # MeldSourceView.do_realize() binds wrap-mode and show-line-numbers from GSettings;
+            # apply Duo defaults once mapped/idle so all panes get them while staying toggleable.
+            def _apply_view_defaults(*_args):
+                for idx in range(doc.num_panes):
+                    if wrap_lines:
+                        doc.textview[idx].set_wrap_mode(Gtk.WrapMode.WORD_CHAR)
+                    if show_line_numbers:
+                        doc.textview[idx].set_show_line_numbers(True)
+                return False
+
+            doc.connect_after("map", _apply_view_defaults)
+            GLib.idle_add(_apply_view_defaults)
 
             self._timers.append(GLib.timeout_add(400, self._poll_proposal))
             self._timers.append(GLib.timeout_add(300, self._poll_busy))
@@ -361,10 +384,52 @@ def build_classes():
 
         def _on_destroy(self, *_args) -> None:
             ctx = GLib.MainContext.default()
+            if self._preview_change_timer is not None and ctx.find_source_by_id(self._preview_change_timer) is not None:
+                GLib.source_remove(self._preview_change_timer)
+                self._preview_change_timer = None
             for tid in self._timers:
                 if ctx.find_source_by_id(tid) is not None:
                     GLib.source_remove(tid)
             self._timers.clear()
+
+        def _on_working_buffer_changed(self, *_args) -> None:
+            if self._on_working_changed is None:
+                return
+            ctx = GLib.MainContext.default()
+            if self._preview_change_timer is not None and ctx.find_source_by_id(self._preview_change_timer) is not None:
+                GLib.source_remove(self._preview_change_timer)
+
+            def _fire():
+                self._preview_change_timer = None
+                if self._on_working_changed is not None:
+                    self._on_working_changed(self)
+                return False
+
+            self._preview_change_timer = GLib.timeout_add(180, _fire)
+
+        def working_top_line(self) -> int:
+            adj = self.doc.scrolledwindow[self.pane_working].get_vadjustment()
+            y = int(adj.get_value()) if adj is not None else 0
+            it, _ = self.doc.textview[self.pane_working].get_line_at_y(max(0, y))
+            return it.get_line()
+
+        def scroll_working_to_line(self, line: int) -> None:
+            buf = self.doc.textbuffer[self.pane_working]
+            clamped = max(0, min(int(line), max(0, buf.get_line_count() - 1)))
+            it = buf.get_iter_at_line(clamped)
+            y, _h = self.doc.textview[self.pane_working].get_line_yrange(it)
+            adj = self.doc.scrolledwindow[self.pane_working].get_vadjustment()
+            if adj is not None:
+                self._suppress_preview_scroll_until = time.monotonic() + 0.25
+                max_val = max(adj.get_lower(), adj.get_upper() - adj.get_page_size())
+                adj.set_value(max(adj.get_lower(), min(float(y), max_val)))
+
+        def _on_working_vscroll(self, _adj) -> None:
+            if self._on_working_scrolled is None:
+                return
+            if time.monotonic() < self._suppress_preview_scroll_until:
+                return
+            self._on_working_scrolled(self, self.working_top_line())
 
         def _apply_language(self, buf: GtkSource.Buffer) -> None:
             if self._source_language is not None:
@@ -852,13 +917,15 @@ def build_classes():
             return True
 
     class DuoWindowController:
-        """Wraps a standard MeldWindow with Duo tabs and the Agent Session jump button."""
+        """Wraps a standard MeldWindow with Duo tabs, Preview window, and Agent Session jump."""
 
-        def __init__(self, window: MeldWindow, *, proposal_read_only: bool = True, two_pane: bool = False):
+        def __init__(self, app: MeldApp, window: MeldWindow, *, proposal_read_only: bool = True, two_pane: bool = False):
+            self.app = app
             self.window = window
             self.proposal_read_only = proposal_read_only
             self.two_pane = two_pane
             self.duo_tabs: Dict[str, DuoDiffController] = {}
+            self.preview_win = None
             window.set_title(APP_NAME)
             window.set_icon_name(APP_ID)
             icon_file = HERE / "icons" / f"{APP_ID}.svg"
@@ -868,6 +935,10 @@ def build_classes():
                 except GLib.Error:
                     pass
 
+            self.preview_button = Gtk.ToggleButton(label="👁 Preview")
+            self.preview_button.set_tooltip_text("Toggle synced Markdown preview window (Ctrl+Shift+V)")
+            self.preview_button.connect("toggled", self._on_preview_toggled)
+
             self.agent_jump_button = Gtk.Button(label="↗ Agent")
             self.agent_jump_button.set_no_show_all(True)
             self.agent_jump_button.set_tooltip_text("Jump to the agent session owning this proposal (Ctrl+Shift+A)")
@@ -875,9 +946,21 @@ def build_classes():
             header = window.get_titlebar() or window.gear_menu_button.get_parent()
             if isinstance(header, Gtk.HeaderBar):
                 header.pack_end(self.agent_jump_button)
-            window.notebook.connect("switch-page", lambda *_a: GLib.idle_add(self.refresh_agent_button))
+                header.pack_end(self.preview_button)
+                self.preview_button.show()
+            window.notebook.connect("switch-page", self._on_switch_page)
             window.connect("key-press-event", self._on_window_key_press)
+            window.connect("destroy", self._on_main_destroy)
             window.duo = self
+
+        def _on_main_destroy(self, *_args) -> None:
+            if self.preview_win is not None:
+                self.preview_win.destroy()
+                self.preview_win = None
+
+        def _on_switch_page(self, *_args) -> None:
+            GLib.idle_add(self.refresh_agent_button)
+            GLib.idle_add(self.refresh_preview)
 
         def _on_window_key_press(self, _widget, event) -> bool:
             state = event.state & Gtk.accelerator_get_default_mod_mask()
@@ -885,7 +968,68 @@ def build_classes():
                 if event.keyval in (Gdk.KEY_A, Gdk.KEY_a):
                     self._on_agent_jump_clicked()
                     return True
+                if event.keyval in (Gdk.KEY_V, Gdk.KEY_v):
+                    self.preview_button.set_active(not self.preview_button.get_active())
+                    return True
             return False
+
+        def _ensure_preview(self):
+            if self.preview_win is not None:
+                return self.preview_win
+            if not md_preview.webkit_available():
+                return None
+            icon_file = HERE / "icons" / f"{APP_ID}.svg"
+
+            def _on_preview_scroll(line: int) -> None:
+                ctrl = self._active_duo_tab()
+                if ctrl is not None:
+                    ctrl.scroll_working_to_line(line)
+
+            def _on_vis(visible: bool) -> None:
+                if self.preview_button.get_active() != visible:
+                    self.preview_button.set_active(visible)
+
+            self.preview_win = md_preview.create_preview_window(
+                self.app,
+                APP_ID,
+                icon_file if icon_file.is_file() else None,
+                _on_preview_scroll,
+                _on_vis,
+            )
+            return self.preview_win
+
+        def _on_preview_toggled(self, btn) -> None:
+            if btn.get_active():
+                pw = self._ensure_preview()
+                if pw is None:
+                    btn.set_active(False)
+                    return
+                self.refresh_preview()
+                pw.show()
+                ctrl = self._active_duo_tab()
+                if ctrl is not None:
+                    pw.scroll_to_line(ctrl.working_top_line())
+            elif self.preview_win is not None and self.preview_win.is_visible():
+                self.preview_win.hide()
+
+        def refresh_preview(self, ctrl: Optional[DuoDiffController] = None) -> bool:
+            if self.preview_win is None or not self.preview_button.get_active():
+                return False
+            active = self._active_duo_tab()
+            if active is None:
+                return False
+            if ctrl is not None and ctrl is not active:
+                return False
+            text = _buffer_text(active.doc.textbuffer[active.pane_working])
+            self.preview_win.update(active.user_file, text)
+            return False
+
+        def _on_tab_scrolled(self, ctrl: DuoDiffController, line: int) -> None:
+            if self.preview_win is None or not self.preview_win.is_visible():
+                return
+            if ctrl is not self._active_duo_tab():
+                return
+            self.preview_win.scroll_to_line(line)
 
         def _active_duo_tab(self) -> Optional[DuoDiffController]:
             idx = self.window.notebook.get_current_page()
@@ -947,6 +1091,8 @@ def build_classes():
                 git_shadow=git_shadow,
                 proposal_read_only=self.proposal_read_only,
                 on_session_changed=self.refresh_agent_button,
+                on_working_changed=self.refresh_preview,
+                on_working_scrolled=self._on_tab_scrolled,
             )
             self.window._append_page(doc)
             ctrl.load_duo_files()
@@ -987,6 +1133,7 @@ def build_classes():
             window = MeldWindow()
             self.add_window(window)
             self.duo_ctrl = DuoWindowController(
+                self,
                 window,
                 proposal_read_only=self.proposal_read_only,
                 two_pane=self.two_pane,

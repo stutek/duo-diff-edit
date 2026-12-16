@@ -40,7 +40,7 @@ node = shutil.which('node') or sys.exit('check failed: node is not on PATH')
 for f in sorted((root / 'vscode').glob('*.js')):
     step(f'syntax {f.name}', [node, '--check', f])
 step('unit tests', [node, '--test', *sorted((root / 'test').glob('*.test.js'))])
-step('meld syntax', [sys.executable, '-m', 'py_compile', root / 'meld' / 'protocol.py', root / 'meld' / 'duo_meld.py'])
+step('meld syntax', [sys.executable, '-m', 'py_compile', root / 'meld' / 'protocol.py', root / 'meld' / 'preview.py', root / 'meld' / 'duo_meld.py'])
 step('meld unit tests', [sys.executable, root / 'test' / 'meld.test.py'])
 
 step('build', [sys.executable, root / 'scripts' / 'build-vsix.py'])

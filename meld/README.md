@@ -22,7 +22,8 @@ Files outside a git repository open cleanly in 2-pane mode (`Proposal | Working`
 ## Features
 
 - **Separate taskbar icon:** runs with its own `application_id` (`io.github.stutek.DuoDiffEdit`) and custom SVG icon.
-- **Markdown syntax highlighting:** automatically guessed from the user's real file (`.md`) and applied to all 3 panes.
+- **Markdown syntax highlighting, word wrap, line numbers, narrow dividers:** all 3 panes default to Markdown highlighting, `WORD_CHAR` wrapping, visible line numbers, and compact dividers (`18 px` link map, `16 px` action gutters).
+- **Synced Markdown Preview window (`👁 Preview`, `Ctrl+Shift+V`):** opens a second `Gtk.Window` inside the same `DuoApp` process using `WebKit2GTK 4.1` (no HTTP server, no ports) with live DOM updates and bidirectional `data-line` lock scrolling (requires `gir1.2-webkit2-4.1` + `markdown-it-py`).
 - **Word-by-word navigation & copy:** `Shift+Alt+↓` / `Shift+Alt+↑` step through changed words with mirror highlight on the other side; `Shift+Alt+→` / `Shift+Alt+←` copy a single changed word.
 - **BUSY freeze:** freezes Left pane while the agent computes (`$D/duo-diff-edit-busy/<file>`), emits `BUSY-ACK`, and thaws automatically.
 - **Jump to owning agent session:** header button `↗ <label>` (`Ctrl+Shift+A`) raises the window/session registered in `$D/duo-diff-edit-sessions/<file>.json` (KDE Plasma 6 KWin `qdbus6`, safe allowlisted deep-link URIs, or X11 `wmctrl`).

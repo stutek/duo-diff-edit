@@ -11,6 +11,7 @@ import unittest
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "meld"))
 import protocol  # noqa: E402
+import preview as md_preview  # noqa: E402
 
 
 def git(cwd: pathlib.Path, *args: str) -> str:
@@ -174,6 +175,29 @@ class ProtocolTest(unittest.TestCase):
         protocol.write_session(f, {"label": "Bad", "url": "file:///bin/sh"}, base=sdir)
         s2 = protocol.read_session(f, base=sdir)
         self.assertNotIn("url", s2)
+
+    def test_preview_markdown_line_mapping(self):
+        md = (
+            "---\n"
+            "title: Test\n"
+            "---\n"
+            "\n"
+            "# Heading\n"
+            "\n"
+            "| Col A | Col B |\n"
+            "| ----- | ----- |\n"
+            "| val 1 | val 2 |\n"
+        )
+        body, offset = md_preview.strip_frontmatter(md)
+        self.assertEqual(offset, 3)
+        self.assertTrue(body.startswith("\n# Heading"))
+        html = md_preview.render_markdown_body(md)
+        self.assertIn('<h1 data-line="4">Heading</h1>', html)
+        self.assertIn('<table data-line="6">', html)
+        self.assertIn('<tr data-line="8">', html)
+        full = md_preview.build_preview_html(html, "Test")
+        self.assertIn("__duoScrollToLine", full)
+        self.assertIn("__duoUpdateBody", full)
 
 
 if __name__ == "__main__":
