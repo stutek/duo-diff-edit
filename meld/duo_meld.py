@@ -102,24 +102,6 @@ def bootstrap_meld() -> None:
         except GLib.Error:
             pass
 
-    # Silence GTK3's benign DiffGrid negative-gadget warning (mirrors /usr/bin/meld)
-    def _gtk_log_filter(domain, level, message, _user_data):
-        if "Drawing a gadget with negative dimensions" in message:
-            return
-        if "resource overlay" in message:
-            return
-        sys.stderr.write(f"{domain}: {message}\n")
-
-    try:
-        GLib.log_set_handler(
-            "Gtk",
-            GLib.LogLevelFlags.LEVEL_WARNING | GLib.LogLevelFlags.LEVEL_CRITICAL,
-            _gtk_log_filter,
-            None,
-        )
-    except AttributeError:
-        pass
-
     _BOOTSTRAPPED = True
 
 
@@ -358,6 +340,23 @@ def build_classes():
                     tv.connect("paste-clipboard", self._on_guarded_clipboard, i)
                     tv.connect("cut-clipboard", self._on_guarded_clipboard, i)
 
+            # Meld's DiffGrid.do_size_allocate skips Gtk.Grid.do_size_allocate (bgo#779883),
+            # leaving GtkGrid's CSS gadget unallocated and flooding stderr with ~100/s
+            # "Drawing a gadget with negative dimensions" Gtk-WARNINGs inside DiffGrid.do_draw.
+            # Handling "draw" directly via Gtk.Container.do_draw renders all children and
+            # resize handles identically without touching the unallocated Grid CSS gadget.
+            grid = getattr(doc, "grid", None)
+            if grid is not None:
+                def _on_grid_draw(g, cr):
+                    Gtk.Container.do_draw(g, cr)
+                    if hasattr(g, "_handle1"):
+                        g._handle1.draw(cr)
+                    if hasattr(g, "_handle2"):
+                        g._handle2.draw(cr)
+                    return True
+
+                grid.connect("draw", _on_grid_draw)
+
             # Narrow Meld's grey dividers (LinkMap 50->8 px, ActionGutter 20->13 px) and use
             # overlay scrollbars so grey strips between editors drop from ~104 px to 34 px each.
             for lm_widget in getattr(doc, "linkmap", ()):
@@ -516,15 +515,19 @@ def build_classes():
             if (state & Gdk.ModifierType.SHIFT_MASK) and (state & Gdk.ModifierType.MOD1_MASK):
                 if pane in (self.pane_proposal, self.pane_working):
                     if key in (Gdk.KEY_Down, Gdk.KEY_KP_Down):
+                        self.doc.keymask = 0
                         self.step_word(pane, 1)
                         return True
                     if key in (Gdk.KEY_Up, Gdk.KEY_KP_Up):
+                        self.doc.keymask = 0
                         self.step_word(pane, -1)
                         return True
                     if key in (Gdk.KEY_Right, Gdk.KEY_KP_Right):
+                        self.doc.keymask = 0
                         self.copy_word(self.pane_proposal, self.pane_working, active_pane=pane)
                         return True
                     if key in (Gdk.KEY_Left, Gdk.KEY_KP_Left):
+                        self.doc.keymask = 0
                         self.copy_word(self.pane_working, self.pane_proposal, active_pane=pane)
                         return True
 
@@ -924,6 +927,35 @@ def build_classes():
             dst_side = "b" if src_side == "a" else "a"
             sbuf, dbuf = self.doc.textbuffer[src_pane], self.doc.textbuffer[dst_pane]
 
+            def _line_text(buf: Gtk.TextBuffer, line_idx: int) -> str:
+                if line_idx < 0 or line_idx >= buf.get_line_count():
+                    return ""
+                ls = buf.get_iter_at_line(line_idx)
+                le = ls.copy()
+                if not le.ends_line():
+                    le.forward_to_line_end()
+                return buf.get_text(ls, le, True)
+
+            def _apply_single_edit(src_pos0, dst_pos0, dst_pos1, new_text: str) -> None:
+                if dst_pos0[0] == dst_pos1[0]:
+                    s_line = _line_text(sbuf, src_pos0[0])
+                    d_line = _line_text(dbuf, dst_pos0[0])
+                    pad_adj = protocol.table_padding_adjustment(
+                        s_line, d_line, dst_pos0[1], dst_pos1[1], new_text
+                    )
+                    if pad_adj is not None:
+                        p0, p1, spaces = pad_adj
+                        ps = self._iter_at(dbuf, (dst_pos0[0], p0))
+                        pe = self._iter_at(dbuf, (dst_pos0[0], p1))
+                        dbuf.delete(ps, pe)
+                        dbuf.insert(self._iter_at(dbuf, (dst_pos0[0], p0)), spaces)
+                if dst_pos0 != dst_pos1:
+                    ds = self._iter_at(dbuf, dst_pos0)
+                    de = self._iter_at(dbuf, dst_pos1)
+                    dbuf.delete(ds, de)
+                if new_text:
+                    dbuf.insert(self._iter_at(dbuf, dst_pos0), new_text)
+
             # If the user manually selected a strictly smaller fragment on the source pane
             # inside a single insertion/change, copy ONLY that highlighted fragment.
             if has_sel and active_pane == src_pane and len(hits) == 1:
@@ -933,13 +965,7 @@ def build_classes():
                 ):
                     s_text = sbuf.get_text(self._iter_at(sbuf, sel_start), self._iter_at(sbuf, sel_end), True)
                     dbuf.begin_user_action()
-                    if h[dst_side][0] == h[dst_side][1]:
-                        dbuf.insert(self._iter_at(dbuf, h[dst_side][0]), s_text)
-                    else:
-                        ds = self._iter_at(dbuf, h[dst_side][0])
-                        de = self._iter_at(dbuf, h[dst_side][1])
-                        dbuf.delete(ds, de)
-                        dbuf.insert(self._iter_at(dbuf, h[dst_side][0]), s_text)
+                    _apply_single_edit(sel_start, h[dst_side][0], h[dst_side][1], s_text)
                     dbuf.end_user_action()
                     line_no = h["b"][0][0] + 1
                     if dst_pane == self.pane_proposal:
@@ -958,10 +984,7 @@ def build_classes():
                     self._iter_at(sbuf, h[src_side][1]),
                     True,
                 )
-                ds = self._iter_at(dbuf, h[dst_side][0])
-                de = self._iter_at(dbuf, h[dst_side][1])
-                dbuf.delete(ds, de)
-                dbuf.insert(self._iter_at(dbuf, h[dst_side][0]), s_text)
+                _apply_single_edit(h[src_side][0], h[dst_side][0], h[dst_side][1], s_text)
             dbuf.end_user_action()
 
             first_line = min(h["b"][0][0] for h in hits) + 1
@@ -978,11 +1001,21 @@ def build_classes():
     class DuoWindowController:
         """Wraps a standard MeldWindow with Duo tabs, Preview window, and Agent Session jump."""
 
-        def __init__(self, app: MeldApp, window: MeldWindow, *, proposal_read_only: bool = True, two_pane: bool = False):
+        def __init__(
+            self,
+            app: MeldApp,
+            window: MeldWindow,
+            *,
+            proposal_read_only: bool = True,
+            two_pane: bool = False,
+            auto_preview: bool = True,
+        ):
             self.app = app
             self.window = window
             self.proposal_read_only = proposal_read_only
             self.two_pane = two_pane
+            self.auto_preview = auto_preview
+            self._preview_auto_opened = False
             self.duo_tabs: Dict[str, DuoDiffController] = {}
             self.preview_win = None
             window.set_title(APP_NAME)
@@ -1009,8 +1042,16 @@ def build_classes():
                 self.preview_button.show()
             window.notebook.connect("switch-page", self._on_switch_page)
             window.connect("key-press-event", self._on_window_key_press)
+            window.connect("focus-out-event", self._on_window_focus_out)
             window.connect("destroy", self._on_main_destroy)
             window.duo = self
+
+        def _on_window_focus_out(self, *_args) -> bool:
+            # Clear Shift/Ctrl ActionGutter keymask on focus loss so Delete (X) icons never stick
+            for ctrl in self.duo_tabs.values():
+                if hasattr(ctrl.doc, "keymask"):
+                    ctrl.doc.keymask = 0
+            return False
 
         def _on_main_destroy(self, *_args) -> None:
             if self.preview_win is not None:
@@ -1161,6 +1202,20 @@ def build_classes():
             if page_num >= 0:
                 self.window.notebook.set_current_page(page_num)
             self.refresh_agent_button()
+            if (
+                self.auto_preview
+                and not self._preview_auto_opened
+                and abs_file.lower().endswith((".md", ".markdown"))
+                and md_preview.webkit_available()
+            ):
+                self._preview_auto_opened = True
+
+                def _open_preview_idle():
+                    if not self.preview_button.get_active():
+                        self.preview_button.set_active(True)
+                    return False
+
+                GLib.idle_add(_open_preview_idle)
             return ctrl
 
     class DuoApp(MeldApp):
@@ -1171,12 +1226,14 @@ def build_classes():
             proposal_read_only: bool = True,
             two_pane: bool = False,
             watch_mailbox: bool = True,
+            auto_preview: bool = True,
         ):
             super().__init__()
             self.initial_files = list(initial_files or [])
             self.proposal_read_only = proposal_read_only
             self.two_pane = two_pane
             self.watch_mailbox = watch_mailbox
+            self.auto_preview = auto_preview
             self._mailbox_timer: Optional[int] = None
             self.duo_ctrl: Optional[DuoWindowController] = None
 
@@ -1196,6 +1253,7 @@ def build_classes():
                 window,
                 proposal_read_only=self.proposal_read_only,
                 two_pane=self.two_pane,
+                auto_preview=self.auto_preview,
             )
             return window
 
@@ -1273,6 +1331,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument("--writable-proposal", action="store_true", help="Allow direct typing on the left proposal pane")
     ap.add_argument("--two-pane", action="store_true", help="Disable the 3rd git-index pane")
     ap.add_argument("--no-mailbox", action="store_true", help="Do not poll the mailbox directory")
+    ap.add_argument("--no-preview", action="store_true", help="Do not auto-open the Markdown preview window")
     ap.add_argument("--install-desktop", action="store_true", help="Install desktop entry and separate taskbar icon")
     opts = ap.parse_args(argv)
 
@@ -1286,8 +1345,13 @@ def main(argv: Optional[List[str]] = None) -> int:
         proposal_read_only=not opts.writable_proposal,
         two_pane=opts.two_pane,
         watch_mailbox=not opts.no_mailbox,
+        auto_preview=not opts.no_preview,
     )
-    GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGINT, lambda *_a: app.quit())
+    try:
+        from gi.repository import GLibUnix
+        GLibUnix.signal_add(GLib.PRIORITY_DEFAULT, signal.SIGINT, lambda *_a: app.quit())
+    except (ImportError, AttributeError):
+        GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGINT, lambda *_a: app.quit())
     return app.run([sys.argv[0], *opts.files])
 
 

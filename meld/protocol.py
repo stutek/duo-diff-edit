@@ -551,3 +551,55 @@ def diff_words(lines_a: List[str], lines_b: List[str]) -> List[dict]:
                 "b": ((j1, 0), (b_end_line, b_end_col)),
             })
     return changes
+
+
+def table_padding_adjustment(
+    src_line: str,
+    dst_line: str,
+    dst_start: int,
+    dst_end: int,
+    new_text: str,
+) -> Optional[Tuple[int, int, str]]:
+    """Keep padded Markdown table cells aligned after a single-line word copy.
+
+    Returns ``(pad_start, pad_end, replacement_spaces)`` in ``dst_line`` (at or
+    after ``dst_end``, in coordinates *before* the word edit) so applying the
+    padding edit first and then the word edit preserves column width and avoids
+    false 3-way whitespace conflicts. Returns ``None`` outside padded tables.
+    """
+    if "\n" in new_text or "|" in new_text:
+        return None
+    if not (src_line.lstrip().startswith("|") and dst_line.lstrip().startswith("|")):
+        return None
+    if "|" in dst_line[dst_start:dst_end]:
+        return None
+    delta = len(new_text) - (dst_end - dst_start)
+    if delta == 0:
+        return None
+
+    pipe_idx = dst_line.find("|", dst_end)
+    if pipe_idx == -1:
+        return None
+    pad_start = pipe_idx
+    while pad_start > dst_end and dst_line[pad_start - 1] == " ":
+        pad_start -= 1
+    dst_pad = pipe_idx - pad_start
+    if dst_pad == 0:
+        return None
+
+    # Only rebalance padded tables (>= 2 spaces before '|' on either side's cell)
+    src_pad = 0
+    cell_idx = dst_line[:dst_start].count("|")
+    if cell_idx >= 1:
+        parts = src_line.split("|")
+        if cell_idx < len(parts) - 1:
+            cell = parts[cell_idx]
+            src_pad = len(cell) - len(cell.rstrip(" "))
+    if dst_pad < 2 and src_pad < 2:
+        return None
+
+    new_pad = max(1, dst_pad - delta)
+    if new_pad == dst_pad:
+        return None
+    return (pad_start, pipe_idx, " " * new_pad)
+

@@ -106,7 +106,7 @@ export const register: Register = (on, options) => {
         // a window of an old version, or one not reloaded, stays silent; so does a project window in Restricted Mode
         $.clock.after(TAKEN_WITHIN, async () => {
           if (await $.fs.exists(`${dir}/${name}`)) {
-            await $.ui.toast('Duo Diff Edit: no Visual Studio Code window took the request. Is the extension installed and enabled, and the window reloaded (Developer: Reload Window)?', { timeoutMs: 10000 })
+            await $.ui.toast('Duo Diff Edit: no Duo Diff Edit window took the request. Is duo_meld.py running?', { timeoutMs: 10000 })
           }
         })
         $.clock.after(OPENED_WITHIN, async () => {

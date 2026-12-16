@@ -424,11 +424,11 @@ def run_tests() -> int:
                 )
                 check(tab.textbuffer[1].get_iter_at_mark(tab.textbuffer[1].get_insert()).get_line() == 150, "behind-tab: cursor still on line 151")
 
-                # 16. Second Preview window (WebKit2 in same DuoApp) + bidirectional scroll sync
+                # 16. Auto-opened Preview window (WebKit2 in same DuoApp) + bidirectional scroll sync
                 import preview as md_preview
                 if md_preview.webkit_available():
-                    wctrl.preview_button.set_active(True)
-                    check(wait_until(lambda: wctrl.preview_win is not None and wctrl.preview_win.is_visible()), "preview: 2nd Gtk.Window opened inside DuoApp")
+                    check(wait_until(lambda: wctrl.preview_win is not None and wctrl.preview_win.is_visible()), "preview: 2nd Gtk.Window auto-opened for .md file")
+                    check(wctrl.preview_button.get_active(), "preview: header button active after auto-open")
                     check(len(app.get_windows()) == 2, f"preview: 2 windows in same DuoApp ({len(app.get_windows())})")
                     # Preview -> Meld scroll sync: jumping preview to line 80 moves Working pane
                     ctrl.scroll_working_to_line(0)
@@ -442,6 +442,27 @@ def run_tests() -> int:
                     wctrl.preview_win.hide()
                     pump(0.1)
                     check(not wctrl.preview_button.get_active(), "preview: hiding preview unchecked header button")
+
+                # 17. Table padding rebalance on Alt+Shift+Right (no false 3-way conflict) + keymask reset
+                pad_left = "| Preizkus ustreznosti, odobrila Albina" + (" " * 42) + "| Primerjava |\n"
+                pad_mid = "| Preizkus ustreznosti" + (" " * 59) + "| Primerjava |\n"
+                tab.textbuffer[0].set_text(pad_left.rstrip("\n"))
+                tab.textbuffer[1].set_text(pad_mid.rstrip("\n"))
+                tab.textbuffer[1].set_modified(False)
+                tab.refresh_comparison()
+                pump(0.2)
+                check(ctrl.step_word(0, 1), "table-pad: step_word found ', odobrila Albina'")
+                check(ctrl.copy_word(0, 1, active_pane=0), "table-pad: copy_word succeeded")
+                pump(0.1)
+                check(
+                    duo_meld._buffer_text(tab.textbuffer[1]) == pad_left,
+                    "table-pad: Working matches Proposal byte-for-byte after word copy (no phantom whitespace conflict)",
+                )
+                check(tab.textbuffer[1].get_modified(), "unsaved-guard: Working buffer marked modified after word accept")
+                # Simulating stuck Shift keymask is cleared on window focus-out
+                tab.keymask = 1
+                wctrl._on_window_focus_out()
+                check(tab.keymask == 0, "keymask: focus-out clears stuck Shift Delete (X) mode")
             except Exception as exc:
                 import traceback
                 traceback.print_exc()

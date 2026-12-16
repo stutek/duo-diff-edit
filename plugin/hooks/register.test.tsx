@@ -131,7 +131,7 @@ test('band: a request no window takes within 3 s raises a toast; a taken one doe
   expect(w.toasts).toEqual([])
   await w.clock.advance(1)
   expect(w.toasts.length).toBe(1)
-  expect(w.toasts[0]).toContain('no Visual Studio Code window took the request')
+  expect(w.toasts[0]).toContain('no Duo Diff Edit window took the request')
 
   await band.press({ key: 'diff:/home/me/project/a.md' })
   w.present.clear()   // a window took it

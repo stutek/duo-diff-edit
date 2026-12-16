@@ -1,8 +1,8 @@
 {
   "name": "duo-diff-edit",
   "displayName": "Duo Diff Edit",
-  "version": "0.2.15",
-  "description": "Write together with an agent through the git index: a skill for proposing edits into the index, and a band of 📖 buttons above the prompt that open the index ↔ buffer diff of files from the last answer (needs the Duo Diff Edit extension for Visual Studio Code).",
+  "version": "0.3.0",
+  "description": "Write together with an AI agent in a 3-pane Meld diff: a skill for proposing edits into a private proposal copy, and a band of 📖 buttons above the prompt that open files from the last answer in Duo Diff Edit.",
   "author": { "name": "Simon Tutek" },
   "homepage": "https://github.com/stutek/duo-diff-edit",
   "repository": "https://github.com/stutek/duo-diff-edit",

@@ -1,15 +1,15 @@
 ---
 name: duo-diff-edit
-description: Edit a file together with the user in Visual Studio Code, as in Meld - your proposal on the left, their file on the right, blocks copied across either way. Open the diff with a request file, write your proposal into its own private file, and review each time the user saves. Use when the user asks to write, review or polish a file together, for "turbo mode" or "duo diff edit", or to configure what a 📖 click starts (skill, model, effort).
+description: Edit a file together with the user in Duo Diff Edit (3-pane Meld diff: your proposal on the left, their working file in the middle, git staged index on the right). Open the diff with a request file, register your agent session, write your proposal into its own private file, and review each time the user saves. Use when the user asks to write, review or polish a file together, for "turbo mode" or "duo diff edit", or to configure what a 📖 click starts (skill, model, effort).
 ---
 
 # Duo Diff Edit
 
-The user and you edit the same file. The diff shows **your proposal on the left** and **the user's file on the right**; the right is editable, the left is read-only by default (extension setting `duoDiffEdit.proposalReadOnly`; the arrows and Copy Block commands still write it). You never write the user's file: you write only the proposal, and the left side updates at once. The user takes a block of yours with the gutter arrow → or **Copy Block Right** (Alt+→), and puts their own text into your proposal with **Copy Block Left** (Alt+←); Alt+↑ and Alt+↓ go from block to block, and with Shift the same keys work word by word, so the user can take one changed word of a long line and leave the rest (keys: the README's table). In a git repository the user can also stage their own text (**Stage mine**, **Stage file**), never your proposal. A user who turned the setting off also writes on the left, as a working surface, and takes the whole side over to the right.
+The user and you edit the same file in **Duo Diff Edit** (`meld/duo_meld.py`, a 3-pane Meld frontend). The diff shows **your proposal on the left**, **the user's working file in the middle**, and **the git staged index on the right** (2-pane outside git); the middle is editable, the left is read-only by default (`--writable-proposal` unlocks it; the arrows and copy shortcuts still write it). You never write the user's file: you write only the proposal, and the left side reloads silently without moving the user's cursor or scroll position. The user takes a block of yours with the gutter arrow `→` (`Alt+→`), puts their own text into your proposal with `←` (`Alt+←`), and stages blocks to the git index with `→` on the right divider; `Alt+↑`/`Alt+↓` step by block and `Shift+Alt+arrows` step and copy word by word.
 
-Requires the Duo Diff Edit extension for Visual Studio Code (https://github.com/stutek/duo-diff-edit); no git. Run the shell commands below in bash (on Windows: Git Bash, which Claude Code uses).
+Requires Duo Diff Edit (`python3 meld/duo_meld.py`, https://github.com/stutek/duo-diff-edit). Run the shell commands below in bash.
 
-The mailbox and the proposals live in the directories the extension uses:
+The mailbox and the proposals live in the directories Duo Diff Edit watches:
 
 ```bash
 D="${XDG_RUNTIME_DIR:-$HOME/.cache}"   # Linux: RAM (tmpfs), private to the user; elsewhere the home directory
@@ -20,7 +20,7 @@ P="$D/duo-diff-edit-proposals$F"       # your proposal for it: the file's absolu
 
 Never use a shared temp directory (`/tmp`) for either: another user could read the copies or plant a link where you write.
 
-1. **Open the diff.** Write a file with any name into `$D/duo-diff-edit/`, one line per file, each ending in a newline: `pair <absolute path>`. The Visual Studio Code window whose workspace holds the path takes the request and deletes it; if no window has it, the focused window opens it after 1.5 s. A proposal that does not exist yet starts as a copy of the file, so nothing differs. Open the diff before you write your first proposal, so the user sees both sides equal and then your changes arrive; a proposal left from an earlier session (`$P` exists before you open) shows old changes as if new: delete it first (`rm -f "$P"`), unless another session may still be using it (`$P` changed in the last 30 minutes, or the events file has a recent `BUSY-ACK`, `ACCEPT` or `PREFER` for the file): then leave it and ask the user. If the request file is still there after 3 s, no window took it: tell the user to reload the Visual Studio Code window (**Developer: Reload Window**). A diff that is already open is left as it is and its window is not raised (the extension's log says `already open, left as it is`), so a taken request does not mean the user sees it: when you take over a diff, tell the user the window's title (`<name> (proposal ↔ yours)`) instead of "opened". A request older than 60 s is dropped. A **📖** click writes the same request.
+1. **Open the diff.** Write a file with any name into `$D/duo-diff-edit/`, one line per file, each ending in a newline: `pair <absolute path>`. The running Duo Diff Edit window claims the request and deletes it. A proposal that does not exist yet starts as a copy of the file, so nothing differs. Open the diff before you write your first proposal, so the user sees both sides equal and then your changes arrive; a proposal left from an earlier session (`$P` exists before you open) shows old changes as if new: delete it first (`rm -f "$P"`), unless another session may still be using it (`$P` changed in the last 30 minutes, or the events file has a recent `BUSY-ACK`, `ACCEPT` or `PREFER` for the file): then leave it and ask the user. If the request file is still there after 3 s, no Duo Diff Edit window took it: tell the user to start `python3 meld/duo_meld.py`. A diff that is already open stays in its existing tab with cursor and scroll untouched; a request older than 60 s is dropped. A **📖** click writes the same request.
    ```bash
    mkdir -p "$D/duo-diff-edit" && echo "pair $F" > "$D/duo-diff-edit/$(date +%s)-$$-$RANDOM"
    ```
@@ -55,7 +55,7 @@ Never use a shared temp directory (`/tmp`) for either: another user could read t
    ```
    Always delete the signal, also when the round fails (`trap 'rm -f "$B"' EXIT` in a script). Without the extension's new version nothing acknowledges and nothing freezes: the loop ends after 5 s and the old rule below still applies.
    With the left read-only there is no work on it to wait for. Where the user turned that off, do not write while they work on the left: wait until their last `SAVE left` is at least 5 s old. A failed edit ("modified since read") is the right brake: read again and merge.
-3. **The user** takes blocks (→), puts their text into your proposal (←), writes on either side and saves; Visual Studio Code may save on its own every second (`files.autoSave`).
+3. **The user** takes blocks (`→`), puts their text into your proposal (`←`), stages blocks into git (`→` on the right divider), edits the middle working pane, and saves (`Ctrl+S`).
 4. **Commit** only when the user asks, and only the user's file; your proposal is never committed. At the end delete it (`rm -f "$P"`) and stop the watcher.
 
 ## Review on save

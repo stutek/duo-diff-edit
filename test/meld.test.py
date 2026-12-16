@@ -213,6 +213,43 @@ class ProtocolTest(unittest.TestCase):
         self.assertIn("__duoScrollToLine", full)
         self.assertIn("__duoUpdateBody", full)
 
+    def test_table_padding_adjustment(self):
+        # Exact regression from line 24: inserting ", odobrila Albina" (+17 chars) shrinks
+        # trailing cell padding 59 -> 42 so Left and Middle become byte-for-byte identical.
+        left = "| Preizkus ustreznosti, odobrila Albina" + (" " * 42) + "| Primerjava |"
+        mid = "| Preizkus ustreznosti" + (" " * 59) + "| Primerjava |"
+        ins_col = len("| Preizkus ustreznosti")
+        adj = protocol.table_padding_adjustment(left, mid, ins_col, ins_col, ", odobrila Albina")
+        self.assertIsNotNone(adj)
+        p0, p1, spaces = adj
+        patched = mid[:p0] + spaces + mid[p1:]
+        patched = patched[:ins_col] + ", odobrila Albina" + patched[ins_col:]
+        self.assertEqual(patched, left)
+
+        # Reverse copy (deleting ", odobrila Albina", -17 chars) grows padding 42 -> 59
+        del_start = len("| Preizkus ustreznosti")
+        del_end = del_start + len(", odobrila Albina")
+        adj_rev = protocol.table_padding_adjustment(mid, left, del_start, del_end, "")
+        self.assertIsNotNone(adj_rev)
+        p0, p1, spaces = adj_rev
+        patched_rev = left[:p0] + spaces + left[p1:]
+        patched_rev = patched_rev[:del_start] + patched_rev[del_end:]
+        self.assertEqual(patched_rev, mid)
+
+        # Mid-cell word replacement keeps trailing cell padding aligned
+        a = "| Nov opis projekta            | B |"
+        b = "| Star opis projekta           | B |"
+        adj_mid = protocol.table_padding_adjustment(a, b, 2, 6, "Nov")
+        self.assertIsNotNone(adj_mid)
+        p0, p1, spaces = adj_mid
+        patched_mid = b[:p0] + spaces + b[p1:]
+        patched_mid = patched_mid[:2] + "Nov" + patched_mid[6:]
+        self.assertEqual(patched_mid, a)
+
+        # Compact (unpadded) table or plain prose must NOT be altered
+        self.assertIsNone(protocol.table_padding_adjustment("| a | b |", "| ab | b |", 2, 4, "a"))
+        self.assertIsNone(protocol.table_padding_adjustment("hello world", "hello earth", 6, 11, "world"))
+
 
 if __name__ == "__main__":
     unittest.main()
