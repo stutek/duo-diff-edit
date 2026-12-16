@@ -139,6 +139,8 @@ def run_tests() -> int:
                 win = wctrl.window
                 check(app.get_application_id() == duo_meld.APP_ID, f"own application_id ({app.get_application_id()})")
                 check(win.get_icon_name() == duo_meld.APP_ID, f"own taskbar icon name ({win.get_icon_name()})")
+                check(GLib.get_prgname() == duo_meld.APP_ID, f"Wayland prgname matches desktop id ({GLib.get_prgname()})")
+                check(Gdk.get_program_class() == duo_meld.APP_ID, f"GDK program_class matches desktop id ({Gdk.get_program_class()})")
 
                 # 1. Mailbox request opens 3-pane diff & private mode-0600 proposal copy
                 mdir = protocol.mailbox_dir()

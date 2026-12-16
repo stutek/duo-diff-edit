@@ -44,6 +44,10 @@ import protocol  # noqa: E402
 APP_ID = "io.github.stutek.DuoDiffEdit"
 APP_NAME = "Duo Diff Edit"
 
+# Set Wayland app_id / X11 WM_CLASS immediately before any GTK/GDK display init
+GLib.set_prgname(APP_ID)
+Gdk.set_program_class(APP_ID)
+
 _BOOTSTRAPPED = False
 
 
@@ -82,10 +86,18 @@ def bootstrap_meld() -> None:
     # Own identity for D-Bus single-instance and separate Wayland/X11 taskbar icon
     meld.conf.APPLICATION_ID = APP_ID
     meld.conf.APPLICATION_NAME = APP_NAME
+    GLib.set_prgname(APP_ID)
+    Gdk.set_program_class(APP_ID)
 
     icon_dir = HERE / "icons"
     if icon_dir.is_dir():
         Gtk.IconTheme.get_default().append_search_path(str(icon_dir))
+    icon_file = icon_dir / f"{APP_ID}.svg"
+    if icon_file.is_file():
+        try:
+            Gtk.Window.set_default_icon_from_file(str(icon_file))
+        except GLib.Error:
+            pass
 
     # Silence GTK3's benign DiffGrid negative-gadget warning (mirrors /usr/bin/meld)
     def _gtk_log_filter(domain, level, message, _user_data):
@@ -160,8 +172,18 @@ def _install_desktop() -> None:
     tpl = (HERE / f"{APP_ID}.desktop").read_text(encoding="utf-8")
     exec_cmd = f"{sys.executable} {HERE / 'duo_meld.py'}"
     desktop_dst = apps_dir / f"{APP_ID}.desktop"
-    desktop_dst.write_text(tpl.replace("__EXEC__", exec_cmd), encoding="utf-8")
+    desktop_dst.write_text(
+        tpl.replace("__EXEC__", exec_cmd).replace("__ICON__", str(icon_dst)),
+        encoding="utf-8",
+    )
     os.chmod(desktop_dst, 0o755)
+    # Refresh desktop & KDE caches so Plasma picks up the icon immediately on Wayland
+    if shutil.which("update-desktop-database"):
+        subprocess.run(["update-desktop-database", str(apps_dir)], check=False)
+    if shutil.which("gtk-update-icon-cache"):
+        subprocess.run(["gtk-update-icon-cache", "-f", "-t", str(icons_dir.parent.parent)], check=False)
+    if shutil.which("kbuildsycoca6"):
+        subprocess.run(["kbuildsycoca6"], check=False)
     print(f"Installed icon:    {icon_dst}")
     print(f"Installed desktop: {desktop_dst}")
 
@@ -829,6 +851,12 @@ def build_classes():
             self.duo_tabs: Dict[str, DuoDiffController] = {}
             window.set_title(APP_NAME)
             window.set_icon_name(APP_ID)
+            icon_file = HERE / "icons" / f"{APP_ID}.svg"
+            if icon_file.is_file():
+                try:
+                    window.set_icon_from_file(str(icon_file))
+                except GLib.Error:
+                    pass
 
             self.agent_jump_button = Gtk.Button(label="↗ Agent")
             self.agent_jump_button.set_no_show_all(True)
