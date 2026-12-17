@@ -14,7 +14,7 @@ import re
 import stat
 import subprocess
 import time
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 from urllib.parse import urlparse
 
 STALE_AFTER = 60.0       # seconds: drop requests older than this
@@ -721,4 +721,86 @@ def table_padding_adjustment(
     if new_pad == dst_pad:
         return None
     return (pad_start, pipe_idx, " " * new_pad)
+
+
+# --- Markdown sticky headings (VS Code-style outline header in Meld) -----------
+
+_MD_FENCE_RE = re.compile(r"^[ ]{0,3}(`{3,}|~{3,})")
+_MD_HEADING_RE = re.compile(r"^[ ]{0,3}(#{1,6})(?:[ \t]+|$)(.*)$")
+_MD_TRAIL_HASH_RE = re.compile(r"[ \t]+#+[ \t]*$")
+
+
+def parse_markdown_headings(text: str) -> List[Tuple[int, int, str]]:
+    """Return ``[(0_based_line, level_1_to_6, display_text), ...]`` for ATX Markdown headings.
+
+    Skips leading YAML frontmatter and fenced code blocks (````` or ``~~~``).
+    """
+    lines = text.splitlines()
+    out: List[Tuple[int, int, str]] = []
+    i = 0
+    n = len(lines)
+
+    # Skip leading YAML frontmatter (`---` ... `---` / `...`)
+    if n >= 2 and lines[0].strip() == "---":
+        j = 1
+        while j < n and lines[j].strip() not in ("---", "..."):
+            j += 1
+        if j < n:
+            i = j + 1
+
+    fence_char = ""
+    fence_len = 0
+    while i < n:
+        line = lines[i]
+        fm = _MD_FENCE_RE.match(line)
+        if fm:
+            marker = fm.group(1)
+            if not fence_char:
+                fence_char, fence_len = marker[0], len(marker)
+            elif marker[0] == fence_char and len(marker) >= fence_len and line[fm.end():].strip() == "":
+                fence_char, fence_len = "", 0
+            i += 1
+            continue
+        if not fence_char:
+            hm = _MD_HEADING_RE.match(line)
+            if hm:
+                hashes = hm.group(1)
+                title = _MD_TRAIL_HASH_RE.sub("", hm.group(2)).strip()
+                if title:
+                    out.append((i, len(hashes), f"{hashes} {title}"))
+        i += 1
+    return out
+
+
+def sticky_headings_for_scroll(
+    headings: List[Tuple[int, int, str]],
+    line_y: Callable[[int], float],
+    vscroll_y: float,
+    row_height: float,
+    max_rows: int = 4,
+) -> List[Tuple[int, int, str]]:
+    """Return active sticky Markdown headings scrolled above the viewport (VS Code style).
+
+    Each heading enters the sticky stack once its top edge scrolls above the slot it would
+    occupy (`vscroll_y + depth * row_height`). When a shallower or sibling heading approaches
+    from below, deeper stale children pop before covering it.
+    """
+    if not headings or row_height <= 0 or max_rows <= 0:
+        return []
+    stack: List[Tuple[int, int, str]] = []
+    for line_no, level, text in headings:
+        y = line_y(line_no)
+        new_depth = sum(1 for h in stack if h[1] < level)
+        if new_depth >= max_rows:
+            if y >= vscroll_y + len(stack) * row_height:
+                break
+            continue
+        if y < vscroll_y + new_depth * row_height:
+            stack = [h for h in stack if h[1] < level]
+            stack.append((line_no, level, text))
+        else:
+            while len(stack) > new_depth and y < vscroll_y + len(stack) * row_height:
+                stack.pop()
+            break
+    return stack
 

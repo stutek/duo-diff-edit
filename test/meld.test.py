@@ -321,6 +321,67 @@ class ProtocolTest(unittest.TestCase):
         protocol.clear_recovery(str(doc), base=rdir)
         self.assertFalse(rec_path.exists())
 
+    def test_markdown_sticky_headings(self):
+        md = (
+            "---\n"
+            "# frontmatter comment ignored\n"
+            "title: Test\n"
+            "---\n"
+            "# Naslov 1\n"
+            "uvod\n"
+            "```bash\n"
+            "# komentar v kodi ni naslov\n"
+            "```\n"
+            "## Sekcija 2 ##\n"
+            "tekst\n"
+            "### Podsekcija 3\n"
+            "tekst\n"
+            "#### Detajl 4\n"
+            "tekst\n"
+            "##### Globoko 5\n"
+            "tekst\n"
+            "## Sekcija 2b\n"
+            "konec\n"
+        )
+        headings = protocol.parse_markdown_headings(md)
+        self.assertEqual(
+            headings,
+            [
+                (4, 1, "# Naslov 1"),
+                (9, 2, "## Sekcija 2"),
+                (11, 3, "### Podsekcija 3"),
+                (13, 4, "#### Detajl 4"),
+                (15, 5, "##### Globoko 5"),
+                (17, 2, "## Sekcija 2b"),
+            ],
+        )
+
+        # Simulate 20px per line, row_height = 20px
+        line_y = lambda ln: float(ln * 20)
+        # At line 4 (Naslov 1 at top edge y=80): nothing sticky yet
+        self.assertEqual(protocol.sticky_headings_for_scroll(headings, line_y, 80, 20), [])
+        # Scrolled 1px past Naslov 1: only Naslov 1 is sticky
+        self.assertEqual(
+            [h[2] for h in protocol.sticky_headings_for_scroll(headings, line_y, 81, 20)],
+            ["# Naslov 1"],
+        )
+        # Scrolled deep inside Detajl 4 / Globoko 5 (y=280..310): all 4 levels #..#### sticky, ##### capped
+        self.assertEqual(
+            [h[2] for h in protocol.sticky_headings_for_scroll(headings, line_y, 260, 20)],
+            ["# Naslov 1", "## Sekcija 2", "### Podsekcija 3", "#### Detajl 4"],
+        )
+        # As Sekcija 2b (line 17, y=340) approaches from below at vscroll=270 (widget y=70 < 4*20=80),
+        # deeper stale child Detajl 4 pops so Sekcija 2b is never obscured
+        self.assertEqual(
+            [h[2] for h in protocol.sticky_headings_for_scroll(headings, line_y, 270, 20)],
+            ["# Naslov 1", "## Sekcija 2", "### Podsekcija 3"],
+        )
+        # Once Sekcija 2b crosses slot 1 (y=340 < 321 + 20 = 341), it replaces Sekcija 2
+        self.assertEqual(
+            [h[2] for h in protocol.sticky_headings_for_scroll(headings, line_y, 321, 20)],
+            ["# Naslov 1", "## Sekcija 2b"],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

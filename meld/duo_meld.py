@@ -34,8 +34,9 @@ gi.require_version("Gdk", "3.0")
 gi.require_version("Gtk", "3.0")
 gi.require_version("GtkSource", "4")
 gi.require_version("Pango", "1.0")
+gi.require_version("PangoCairo", "1.0")
 
-from gi.repository import Gdk, Gio, GLib, Gtk, GtkSource, Pango  # noqa: E402
+from gi.repository import Gdk, Gio, GLib, Gtk, GtkSource, Pango, PangoCairo  # noqa: E402
 import cairo  # noqa: E402
 
 HERE = pathlib.Path(__file__).resolve().parent
@@ -353,6 +354,9 @@ def build_classes():
             self._pad_tags: List[Gtk.TextTag] = []
             self._pad_timers: Dict[int, int] = {}
             self._is_markdown = self.user_file.lower().endswith((".md", ".markdown"))
+            self._md_headings: Dict[int, List[Tuple[int, int, str]]] = {}
+            self._sticky_rows: Dict[int, List[Tuple[int, int, str]]] = {}
+            self._sticky_hover: Dict[int, Optional[int]] = {}
             self._pending_stage: Optional[Tuple[Tuple[int, int], Tuple[int, int]]] = None
             self._pending_stage_cursor: Optional[Tuple[int, Tuple[int, int]]] = None
             self._last_accept_pane: int = self.pane_working
@@ -421,6 +425,11 @@ def build_classes():
                 buf.connect("changed", self._schedule_word_colors)
                 buf.connect("mark-set", self._on_mark_set)
                 tv.connect_after("draw", self._draw_active_border, i)
+                if self._is_markdown:
+                    tv.connect_after("draw", self._draw_sticky_headings, i)
+                    tv.connect("button-press-event", self._on_sticky_button_press, i)
+                    tv.connect("motion-notify-event", self._on_sticky_motion, i)
+                    tv.connect("leave-notify-event", self._on_sticky_leave, i)
                 tv.connect_after("focus-in-event", lambda *_a: self._update_cursor_active())
                 if i in (self.pane_proposal, self.pane_git):
                     tv.connect("paste-clipboard", self._on_guarded_clipboard, i)
@@ -456,6 +465,11 @@ def build_classes():
                     line_renderer.set_padding(LINENUM_XPAD, 0)
             for sw in getattr(doc, "scrolledwindow", ())[:doc.num_panes]:
                 sw.set_overlay_scrolling(True)
+            if self._is_markdown:
+                for idx in range(doc.num_panes):
+                    adj = doc.scrolledwindow[idx].get_vadjustment()
+                    if adj is not None:
+                        adj.connect("value-changed", lambda _a, v=doc.textview[idx]: v.queue_draw())
 
             # Hook Working pane edits and scroll for the synced Markdown Preview window
             doc.textbuffer[self.pane_working].connect("changed", self._on_working_buffer_changed)
@@ -763,6 +777,7 @@ def build_classes():
             ptag = self._pad_tags[pane]
             buf.remove_tag(ptag, buf.get_start_iter(), buf.get_end_iter())
             text = buf.get_text(buf.get_start_iter(), buf.get_end_iter(), True)
+            self._md_headings[pane] = protocol.parse_markdown_headings(text)
             for line_no, line in enumerate(text.split("\n")):
                 if not line.lstrip().startswith("|"):
                     continue
@@ -774,6 +789,221 @@ def build_classes():
                         s_it = buf.get_iter_at_line_offset(line_no, s_col)
                         e_it = buf.get_iter_at_line_offset(line_no, e_col)
                         buf.apply_tag(ptag, s_it, e_it)
+            self.doc.textview[pane].queue_draw()
+
+        # --- Markdown sticky heading hierarchy (VS Code-style) -----------------
+
+        def _sticky_row_height(self, tv) -> int:
+            return max(18, int(getattr(tv, "line_height", 16)) + 4)
+
+        def _compute_sticky_rows(self, pane: int) -> List[Tuple[int, int, str]]:
+            if not self._is_markdown:
+                return []
+            tv = self.doc.textview[pane]
+            buf = self.doc.textbuffer[pane]
+            headings = self._md_headings.get(pane)
+            if headings is None:
+                text = buf.get_text(buf.get_start_iter(), buf.get_end_iter(), True)
+                headings = protocol.parse_markdown_headings(text)
+                self._md_headings[pane] = headings
+            if not headings:
+                self._sticky_rows[pane] = []
+                return []
+            row_h = self._sticky_row_height(tv)
+            alloc_h = tv.get_allocation().height
+            max_rows = 4 if alloc_h <= 0 else min(4, max(0, alloc_h // row_h - 2))
+            vscroll_y = tv.get_visible_rect().y
+            line_count = buf.get_line_count()
+
+            def _line_y(ln: int) -> float:
+                if ln < 0 or ln >= line_count:
+                    return 0.0
+                return float(tv.get_line_yrange(buf.get_iter_at_line(ln))[0])
+
+            rows = protocol.sticky_headings_for_scroll(
+                headings, _line_y, float(vscroll_y), float(row_h), max_rows=max_rows
+            )
+            self._sticky_rows[pane] = rows
+            return rows
+
+        def _event_widget_y(self, tv, event) -> Optional[float]:
+            win = getattr(event, "window", None)
+            if win is None:
+                return float(event.y)
+            if win == tv.get_window(Gtk.TextWindowType.WIDGET):
+                return float(event.y)
+            if win in (tv.get_window(Gtk.TextWindowType.TEXT), tv.get_window(Gtk.TextWindowType.LEFT)):
+                top_win = tv.get_window(Gtk.TextWindowType.TOP)
+                top_h = top_win.get_height() if top_win is not None else 0
+                return float(event.y) + top_h
+            return None
+
+        def _sticky_slot_at_y(self, pane: int, wy: Optional[float]) -> Optional[int]:
+            if wy is None or wy < 0:
+                return None
+            rows = self._sticky_rows.get(pane)
+            if not rows:
+                return None
+            tv = self.doc.textview[pane]
+            top_win = tv.get_window(Gtk.TextWindowType.TOP)
+            top_h = top_win.get_height() if top_win is not None else 0
+            row_h = self._sticky_row_height(tv)
+            rel_y = wy - top_h
+            if rel_y < 0:
+                return None
+            slot = int(rel_y // row_h)
+            return slot if 0 <= slot < len(rows) else None
+
+        def _set_sticky_cursor(self, tv, pointer: bool) -> None:
+            for wtype in (Gtk.TextWindowType.TEXT, Gtk.TextWindowType.LEFT):
+                w = tv.get_window(wtype)
+                if w is None:
+                    continue
+                if pointer:
+                    w.set_cursor(Gdk.Cursor.new_from_name(tv.get_display(), "pointer"))
+                else:
+                    w.set_cursor(None)
+
+        def jump_to_sticky_heading(self, pane: int, slot: int) -> bool:
+            rows = self._sticky_rows.get(pane) or self._compute_sticky_rows(pane)
+            if slot < 0 or slot >= len(rows):
+                return False
+            line_no = rows[slot][0]
+            tv = self.doc.textview[pane]
+            buf = self.doc.textbuffer[pane]
+            clamped = max(0, min(line_no, max(0, buf.get_line_count() - 1)))
+            it = buf.get_iter_at_line(clamped)
+            y_line, _h = tv.get_line_yrange(it)
+            row_h = self._sticky_row_height(tv)
+            target_y = max(0.0, float(y_line - slot * row_h))
+            adj = self.doc.scrolledwindow[pane].get_vadjustment()
+            if adj is not None:
+                max_val = max(adj.get_lower(), adj.get_upper() - adj.get_page_size())
+                adj.set_value(max(adj.get_lower(), min(target_y, max_val)))
+            buf.place_cursor(it)
+            tv.grab_focus()
+            self._sticky_hover[pane] = None
+            self._set_sticky_cursor(tv, False)
+            tv.queue_draw()
+            return True
+
+        def _on_sticky_button_press(self, tv, event, pane: int) -> bool:
+            if event.button != 1:
+                return False
+            self._compute_sticky_rows(pane)
+            slot = self._sticky_slot_at_y(pane, self._event_widget_y(tv, event))
+            if slot is None:
+                return False
+            return self.jump_to_sticky_heading(pane, slot)
+
+        def _on_sticky_motion(self, tv, event, pane: int) -> bool:
+            slot = self._sticky_slot_at_y(pane, self._event_widget_y(tv, event))
+            prev = self._sticky_hover.get(pane)
+            if slot != prev:
+                self._sticky_hover[pane] = slot
+                self._set_sticky_cursor(tv, slot is not None)
+                tv.queue_draw()
+            return False
+
+        def _on_sticky_leave(self, tv, _event, pane: int) -> bool:
+            if self._sticky_hover.get(pane) is not None:
+                self._sticky_hover[pane] = None
+                self._set_sticky_cursor(tv, False)
+                tv.queue_draw()
+            return False
+
+        def _draw_sticky_headings(self, tv, cr, pane: int) -> bool:
+            rows = self._compute_sticky_rows(pane)
+            if not rows:
+                return False
+            alloc = tv.get_allocation()
+            if alloc.width <= 0 or alloc.height <= 0:
+                return False
+            left_win = tv.get_window(Gtk.TextWindowType.LEFT)
+            left_w = left_win.get_width() if left_win is not None else 0
+            top_win = tv.get_window(Gtk.TextWindowType.TOP)
+            top_h = top_win.get_height() if top_win is not None else 0
+            row_h = self._sticky_row_height(tv)
+            hover = self._sticky_hover.get(pane)
+
+            pango_ctx = tv.get_pango_context()
+            base_font = pango_ctx.get_font_description()
+            font_desc = base_font.copy() if base_font is not None else Pango.FontDescription("monospace 10")
+            bold_font = font_desc.copy()
+            bold_font.set_weight(Pango.Weight.SEMIBOLD)
+
+            cr.save()
+            cr.set_line_width(1.0)
+            total_h = len(rows) * row_h
+
+            # Subtle drop shadow below the sticky stack
+            shadow_y = top_h + total_h
+            grad = cairo.LinearGradient(0, shadow_y, 0, shadow_y + 4)
+            grad.add_color_stop_rgba(0.0, 0.06, 0.09, 0.16, 0.14)
+            grad.add_color_stop_rgba(1.0, 0.06, 0.09, 0.16, 0.0)
+            cr.set_source(grad)
+            cr.rectangle(0, shadow_y, alloc.width, 4)
+            cr.fill()
+
+            text_x = left_w + tv.get_left_margin() + 2
+            text_w = max(10, alloc.width - text_x - 8)
+
+            for slot, (line_no, _level, heading_text) in enumerate(rows):
+                y = top_h + slot * row_h
+                is_hover = hover == slot
+
+                # Row background across full width
+                if is_hover:
+                    cr.set_source_rgb(0.89, 0.91, 0.94)
+                else:
+                    cr.set_source_rgb(0.97, 0.98, 0.99)
+                cr.rectangle(0, y, alloc.width, row_h)
+                cr.fill()
+
+                # Line-number gutter column
+                if left_w > 0:
+                    if is_hover:
+                        cr.set_source_rgb(0.85, 0.88, 0.92)
+                    else:
+                        cr.set_source_rgb(0.94, 0.95, 0.97)
+                    cr.rectangle(0, y, left_w, row_h)
+                    cr.fill()
+
+                    num_layout = PangoCairo.create_layout(cr)
+                    num_layout.set_font_description(font_desc)
+                    num_layout.set_text(str(line_no + 1), -1)
+                    nw, nh = num_layout.get_pixel_size()
+                    cr.set_source_rgb(0.39, 0.45, 0.55)
+                    cr.move_to(max(1, left_w - nw - 3), y + (row_h - nh) / 2.0)
+                    PangoCairo.show_layout(cr, num_layout)
+
+                    cr.set_source_rgb(0.82, 0.85, 0.89)
+                    cr.move_to(left_w - 0.5, y)
+                    cr.line_to(left_w - 0.5, y + row_h)
+                    cr.stroke()
+
+                # Heading text (ellipsized cleanly to fit pane width)
+                layout = PangoCairo.create_layout(cr)
+                layout.set_font_description(bold_font)
+                layout.set_width(text_w * Pango.SCALE)
+                layout.set_ellipsize(Pango.EllipsizeMode.END)
+                layout.set_text(heading_text, -1)
+                _tw, th = layout.get_pixel_size()
+                cr.set_source_rgb(0.06, 0.09, 0.16)
+                cr.move_to(text_x, y + (row_h - th) / 2.0)
+                PangoCairo.show_layout(cr, layout)
+
+                # Bottom separator line (stronger on the last sticky row)
+                if slot == len(rows) - 1:
+                    cr.set_source_rgb(0.58, 0.64, 0.72)
+                else:
+                    cr.set_source_rgb(0.80, 0.84, 0.88)
+                cr.move_to(0, y + row_h - 0.5)
+                cr.line_to(alloc.width, y + row_h - 0.5)
+                cr.stroke()
+
+            cr.restore()
+            return False
 
         def flush_recovery(self) -> bool:
             """Persist unsaved Working edits to a private recovery copy (or clear if clean)."""

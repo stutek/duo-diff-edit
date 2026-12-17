@@ -849,6 +849,96 @@ def run_tests() -> int:
                     f"left 2-way pixels: Middle and Right line 1 stay coloured ({m_bg1} != {m_bg0}, {r_bg1} != {r_bg0})",
                 )
 
+                # 18h. Markdown sticky headings (#..#### at top of scrolled pane, click jumps back)
+                filler = "\n".join(f"body line {k}" for k in range(40))
+                filler_tail = "\n".join(f"tail line {k}" for k in range(100))
+                sticky_md = (
+                    "# Naslov 1\n"
+                    "```bash\n# komentar v kodi\n```\n"
+                    f"{filler}\n"
+                    "## Sekcija 2\n"
+                    f"{filler}\n"
+                    "### Podsekcija 3\n"
+                    f"{filler}\n"
+                    "#### Detajl 4\n"
+                    f"{filler_tail}\n"
+                )
+                tab.textbuffer[0].set_text(sticky_md)
+                tab.textbuffer[1].set_text(sticky_md)
+                tab.textbuffer[2].set_text(sticky_md)
+                ctrl._persist_git_index()
+                ctrl._refresh_table_pad_collapse(0)
+                ctrl._refresh_table_pad_collapse(1)
+                ctrl._refresh_table_pad_collapse(2)
+                tab.refresh_comparison()
+                wait_until(lambda: not tab.scheduler.tasks_pending())
+                pump(0.2)
+                ctrl.scroll_working_to_line(0)
+                pump(0.15)
+                check(ctrl._compute_sticky_rows(1) == [], f"sticky headings: none at top of file ({ctrl._compute_sticky_rows(1)})")
+                # Scroll past # Naslov 1 only (line 10)
+                ctrl.scroll_working_to_line(10)
+                pump(0.15)
+                s1 = [h[2] for h in ctrl._compute_sticky_rows(1)]
+                check(s1 == ["# Naslov 1"], f"sticky headings: 1 sticky row after scrolling past H1 ({s1})")
+                # Scroll deep past #### Detajl 4 (line 145) -> all 4 # ## ### #### sticky, code comment ignored
+                ctrl.scroll_working_to_line(145)
+                pump(0.15)
+                s4 = ctrl._compute_sticky_rows(1)
+                check(
+                    [h[2] for h in s4] == ["# Naslov 1", "## Sekcija 2", "### Podsekcija 3", "#### Detajl 4"],
+                    f"sticky headings: 4 sticky rows #..#### when all 4 scrolled above viewport ({s4})",
+                )
+                # Render textview[1] to verify sticky overlay draws its surface background & divider line
+                tv_s = tab.textview[1]
+                alloc_s = tv_s.get_allocation()
+                surf_s = cairo.ImageSurface(cairo.FORMAT_RGB24, max(1, alloc_s.width), max(1, alloc_s.height))
+                cr_s = cairo.Context(surf_s)
+                cr_s.set_source_rgb(1, 1, 1)
+                cr_s.paint()
+                tv_s.draw(cr_s)
+                surf_s.flush()
+                rh_s = ctrl._sticky_row_height(tv_s)
+                sb, st_s = surf_s.get_data(), surf_s.get_stride()
+                sx_s = max(1, alloc_s.width - 12)
+                off_row = (rh_s // 2) * st_s + sx_s * 4
+                off_line = (rh_s * 4 - 1) * st_s + sx_s * 4
+                rgb_row = (sb[off_row + 2], sb[off_row + 1], sb[off_row])
+                rgb_div = (sb[off_line + 2], sb[off_line + 1], sb[off_line])
+                check(
+                    rgb_row != (255, 255, 255) and rgb_div != rgb_row,
+                    f"sticky headings pixels: overlay painted (row={rgb_row}, divider={rgb_div})",
+                )
+                # Click sticky row 1 (## Sekcija 2) -> jumps to Sekcija 2 with only H1 left sticky above it
+                sec2_line = s4[1][0]
+                ev_click = Gdk.EventButton()
+                ev_click.type = Gdk.EventType.BUTTON_PRESS
+                ev_click.button = 1
+                ev_click.window = tv_s.get_window(Gtk.TextWindowType.TEXT)
+                ev_click.x = 40.0
+                ev_click.y = float(rh_s * 1 + rh_s // 2)
+                clicked = ctrl._on_sticky_button_press(tv_s, ev_click, 1)
+                pump(0.15)
+                cur_after_click = ctrl._cursor_pos(1)[0]
+                s_after_click = [h[2] for h in ctrl._compute_sticky_rows(1)]
+                check(
+                    clicked and cur_after_click == sec2_line and s_after_click == ["# Naslov 1"],
+                    f"sticky headings click: jumped to Sekcija 2 line {sec2_line} (cursor={cur_after_click}, sticky={s_after_click})",
+                )
+                # Click sticky row 0 (# Naslov 1) -> jumps back to line 0 with 0 sticky rows
+                ev_click0 = Gdk.EventButton()
+                ev_click0.type = Gdk.EventType.BUTTON_PRESS
+                ev_click0.button = 1
+                ev_click0.window = tv_s.get_window(Gtk.TextWindowType.TEXT)
+                ev_click0.x = 40.0
+                ev_click0.y = float(rh_s // 2)
+                clicked0 = ctrl._on_sticky_button_press(tv_s, ev_click0, 1)
+                pump(0.15)
+                check(
+                    clicked0 and ctrl._cursor_pos(1)[0] == 0 and ctrl._compute_sticky_rows(1) == [],
+                    f"sticky headings click: jumped to H1 line 0 (cursor={ctrl._cursor_pos(1)[0]}, sticky={ctrl._compute_sticky_rows(1)})",
+                )
+
                 # 19. Unsaved Working-pane recovery across SIGTERM/restart
                 rec_doc = repo / "recover.md"
                 rec_doc.write_text("# Disk baseline\n", encoding="utf-8")
