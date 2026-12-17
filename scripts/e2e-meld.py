@@ -756,6 +756,87 @@ def run_tests() -> int:
                         f" is_focus={[tab.textview[i].is_focus() for i in range(3)]})",
                     )
 
+                # 18g. Left pane (Proposal) colours only 2-way Proposal <-> Working differences,
+                # never Meld's 3-way conflict union with Git; Middle and Right stay unchanged
+                left_2way_prop = "header\nnew equal line A\nnew equal line B\nproposal differing line\nnew equal line C\nfooter\n"
+                left_2way_work = "header\nnew equal line A\nnew equal line B\nworking differing line\nnew equal line C\nfooter\n"
+                left_2way_git = "header\nold git line\nfooter\n"
+                tab.textbuffer[0].set_text(left_2way_prop)
+                tab.textbuffer[1].set_text(left_2way_work)
+                tab.textbuffer[2].set_text(left_2way_git)
+                ctrl._persist_git_index()
+                tab.refresh_comparison()
+                ctrl._clear_word_mirror()
+                wait_until(lambda: not tab.scheduler.tasks_pending())
+                pump(0.4)
+                # Confirm Meld's 3-way Differ actually merged this into one conflict covering equal lines 1..5
+                meld_3way_left = list(tab.linediffer.single_changes(0))
+                check(
+                    len(meld_3way_left) == 1 and meld_3way_left[0].tag == "conflict"
+                    and meld_3way_left[0].start_a == 1 and meld_3way_left[0].end_a == 5,
+                    f"left 2-way setup: Meld 3-way diff merged lines 1..5 into one conflict ({meld_3way_left})",
+                )
+                left_drawn = list(tab.textview[0].chunk_iter((0, tab.textbuffer[0].get_line_count() - 1)))
+                mid_drawn = list(tab.textview[1].chunk_iter((0, tab.textbuffer[1].get_line_count() - 1)))
+                right_drawn = list(tab.textview[2].chunk_iter((0, tab.textbuffer[2].get_line_count() - 1)))
+                check(
+                    len(left_drawn) == 1 and left_drawn[0].tag == "replace"
+                    and (left_drawn[0].start_a, left_drawn[0].end_a) == (3, 4),
+                    f"left 2-way: textview[0].chunk_iter has only differing line 3, no conflict ({left_drawn})",
+                )
+                check(
+                    tab.chunkmap[0].chunks == left_drawn and tab.actiongutter[0].chunks == left_drawn,
+                    f"left 2-way: chunkmap[0] and actiongutter[0] match 2-way chunks ({tab.chunkmap[0].chunks})",
+                )
+                check(
+                    len(mid_drawn) == 1 and mid_drawn[0].tag == "conflict"
+                    and (mid_drawn[0].start_a, mid_drawn[0].end_a) == (1, 5)
+                    and len(right_drawn) == 1 and right_drawn[0].tag == "conflict"
+                    and (right_drawn[0].start_a, right_drawn[0].end_a) == (1, 2),
+                    f"left 2-way: Middle and Right panes keep Meld's 3-way conflict ({mid_drawn}, {right_drawn})",
+                )
+                # Pixel check: equal line 1 on Left has plain background matching line 0; line 3 is coloured;
+                # Middle line 1 remains coloured.
+                for idx in range(3):
+                    tab.textbuffer[idx].place_cursor(tab.textbuffer[idx].get_end_iter())
+                pump(0.1)
+
+                def _line_bg_rgb(tv, line_no: int):
+                    alloc_v = tv.get_allocation()
+                    surf_v = cairo.ImageSurface(cairo.FORMAT_RGB24, max(1, alloc_v.width), max(1, alloc_v.height))
+                    cr_v = cairo.Context(surf_v)
+                    cr_v.set_source_rgb(1, 1, 1)
+                    cr_v.paint()
+                    tv.draw(cr_v)
+                    surf_v.flush()
+                    buf_v = tv.get_buffer()
+                    it_v = buf_v.get_iter_at_line(line_no)
+                    y_buf, h_buf = tv.get_line_yrange(it_v)
+                    _wx, wy = tv.buffer_to_window_coords(Gtk.TextWindowType.WIDGET, 0, y_buf + h_buf // 2)
+                    sx = max(1, alloc_v.width - 10)
+                    sy = max(0, min(alloc_v.height - 1, wy))
+                    buf_bytes, st_v = surf_v.get_data(), surf_v.get_stride()
+                    off = sy * st_v + sx * 4
+                    return (buf_bytes[off + 2], buf_bytes[off + 1], buf_bytes[off])
+
+                l_bg0 = _line_bg_rgb(tab.textview[0], 0)
+                l_bg1 = _line_bg_rgb(tab.textview[0], 1)
+                l_bg2 = _line_bg_rgb(tab.textview[0], 2)
+                l_bg3 = _line_bg_rgb(tab.textview[0], 3)
+                l_bg4 = _line_bg_rgb(tab.textview[0], 4)
+                m_bg0 = _line_bg_rgb(tab.textview[1], 0)
+                m_bg1 = _line_bg_rgb(tab.textview[1], 1)
+                r_bg0 = _line_bg_rgb(tab.textview[2], 0)
+                r_bg1 = _line_bg_rgb(tab.textview[2], 1)
+                check(
+                    l_bg1 == l_bg0 and l_bg2 == l_bg0 and l_bg4 == l_bg0 and l_bg3 != l_bg0,
+                    f"left 2-way pixels: equal lines 1,2,4 uncoloured ({l_bg1},{l_bg2},{l_bg4} == {l_bg0}), line 3 coloured ({l_bg3})",
+                )
+                check(
+                    m_bg1 != m_bg0 and r_bg1 != r_bg0,
+                    f"left 2-way pixels: Middle and Right line 1 stay coloured ({m_bg1} != {m_bg0}, {r_bg1} != {r_bg0})",
+                )
+
                 # 19. Unsaved Working-pane recovery across SIGTERM/restart
                 rec_doc = repo / "recover.md"
                 rec_doc.write_text("# Disk baseline\n", encoding="utf-8")

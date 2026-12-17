@@ -274,6 +274,7 @@ def build_classes():
 
     from meld.actiongutter import ActionIcons
     from meld.filediff import FileDiff
+    from meld.matchers.diffutil import consume_blank_lines, reverse_chunk
     from meld.meldapp import MeldApp
     from meld.meldwindow import MeldWindow
 
@@ -475,6 +476,13 @@ def build_classes():
             doc.connect_after("map", _apply_view_defaults)
             GLib.idle_add(_apply_view_defaults)
 
+            # Colour the Left (Proposal) pane from the 2-way Proposal <-> Working diff only, never
+            # Meld's 3-way conflict union with Git (equal Proposal/Working lines inside a Working <-> Git
+            # change would otherwise be painted pink on Left). Middle and Right stay untouched.
+            self._left_chunks: List[Any] = []
+            doc.textview[self.pane_proposal].chunk_iter = self._proposal_chunk_iter
+            doc.linediffer.connect_after("diffs-changed", self._sync_proposal_chunks)
+
             # Meld computes the line diff in the background; when a silent reload swapped the
             # proposal, nothing redrew the panes once it finished, so the colours stayed stale
             # until the user scrolled. Redraw (and recolour words) after every finished diff.
@@ -513,6 +521,39 @@ def build_classes():
             if self._word_colors_timer is not None and ctx.find_source_by_id(self._word_colors_timer) is not None:
                 GLib.source_remove(self._word_colors_timer)
             self._word_colors_timer = None
+
+        # --- Left pane 2-way Proposal <-> Working colouring ---------------------
+
+        def _proposal_chunks(self) -> List[Any]:
+            """2-way Proposal -> Working chunks for the Left pane (ignoring 3-way Git conflicts)."""
+            ld = self.doc.linediffer
+            raw = ld.diffs[0] if ld.diffs else ()
+            if ld.ignore_blanks and raw:
+                texts = getattr(self.doc, "buffer_filtered", self.doc.buffer_texts)
+                raw = [c for c in (consume_blank_lines(c, texts, 1, 0) for c in raw) if c is not None]
+            return [reverse_chunk(c) for c in raw]
+
+        def _proposal_chunk_iter(self, bounds: Tuple[int, int]):
+            lo, hi = bounds
+            for chunk in self._left_chunks:
+                if chunk.end_a < lo:
+                    continue
+                if chunk.start_a > hi + 1:
+                    break
+                yield chunk
+
+        def _sync_proposal_chunks(self, *_args) -> None:
+            """Keep Left pane's view, overview map, and Left -> Middle action gutter on the 2-way diff."""
+            self._left_chunks = self._proposal_chunks()
+            chunkmaps = getattr(self.doc, "chunkmap", ())
+            if self.pane_proposal < len(chunkmaps):
+                chunkmaps[self.pane_proposal].chunks = list(self._left_chunks)
+            for gutter in getattr(self.doc, "actiongutter", ()) or ():
+                if (
+                    getattr(gutter, "source_view", None) is self.doc.textview[self.pane_proposal]
+                    and getattr(gutter, "target_view", None) is self.doc.textview[self.pane_working]
+                ):
+                    gutter.chunks = list(self._left_chunks)
 
         # --- Permanent word colours and the active-change border ---------------
 
