@@ -459,9 +459,120 @@ def create_preview_window(
             self.webview.connect("mouse-target-changed", self._on_mouse_target)
             self.webview.connect("scroll-event", self._on_scroll_event)
 
-            self.window.add(self.webview)
+            self._find_options = (
+                WebKit2.FindOptions.CASE_INSENSITIVE | WebKit2.FindOptions.WRAP_AROUND
+            )
+            self._find_max = 1000
+            self.find_controller = self.webview.get_find_controller()
+            self.find_controller.connect("counted-matches", self._on_counted_matches)
+            self.find_controller.connect("failed-to-find-text", self._on_find_failed)
+
+            self.search_entry = Gtk.SearchEntry()
+            self.search_entry.set_width_chars(28)
+            self.search_entry.set_placeholder_text("Find in preview…")
+            self.search_entry.connect("search-changed", self._on_search_changed)
+            self.search_entry.connect("activate", lambda _e: self.find_next())
+            self.search_entry.connect("stop-search", lambda _e: self.close_find())
+            self.search_entry.connect("key-press-event", self._on_search_entry_key)
+
+            self.search_prev_btn = Gtk.Button(label="▲")
+            self.search_prev_btn.set_tooltip_text("Previous match (Shift+Enter / Shift+F3)")
+            self.search_prev_btn.connect("clicked", lambda _b: self.find_prev())
+
+            self.search_next_btn = Gtk.Button(label="▼")
+            self.search_next_btn.set_tooltip_text("Next match (Enter / F3)")
+            self.search_next_btn.connect("clicked", lambda _b: self.find_next())
+
+            self.search_count_label = Gtk.Label(label="")
+            self.search_count_label.set_width_chars(6)
+            self.search_count_label.set_xalign(0.0)
+
+            search_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
+            search_box.pack_start(self.search_entry, False, False, 0)
+            search_box.pack_start(self.search_prev_btn, False, False, 0)
+            search_box.pack_start(self.search_next_btn, False, False, 0)
+            search_box.pack_start(self.search_count_label, False, False, 4)
+
+            self.search_bar = Gtk.SearchBar()
+            self.search_bar.set_show_close_button(True)
+            self.search_bar.connect_entry(self.search_entry)
+            self.search_bar.add(search_box)
+            self.search_bar.connect("notify::search-mode-enabled", self._on_search_mode_toggled)
+
+            vbox = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+            vbox.pack_start(self.search_bar, False, False, 0)
+            vbox.pack_start(self.webview, True, True, 0)
+
+            self.window.add(vbox)
             self.window.connect("key-press-event", self._on_key_press)
             self.window.connect("delete-event", self._on_delete_event)
+
+        def open_find(self) -> None:
+            self.search_bar.set_search_mode(True)
+            self.search_entry.grab_focus()
+            self.search_entry.select_region(0, -1)
+            if self.search_entry.get_text():
+                self._run_find()
+
+        def close_find(self) -> None:
+            if self.search_bar.get_search_mode():
+                self.search_bar.set_search_mode(False)
+            self.find_controller.search_finish()
+            self.search_count_label.set_text("")
+            self.webview.grab_focus()
+
+        def _on_search_mode_toggled(self, bar, _pspec) -> None:
+            if not bar.get_search_mode():
+                self.find_controller.search_finish()
+                self.search_count_label.set_text("")
+                self.webview.grab_focus()
+
+        def _run_find(self) -> None:
+            query = self.search_entry.get_text()
+            if not query:
+                self.find_controller.search_finish()
+                self.search_count_label.set_text("")
+                return
+            self.find_controller.search(query, self._find_options, self._find_max)
+            self.find_controller.count_matches(query, self._find_options, self._find_max)
+
+        def _on_search_changed(self, _entry) -> None:
+            self._run_find()
+
+        def _on_search_entry_key(self, _entry, event) -> bool:
+            state = event.state & Gtk.accelerator_get_default_mod_mask()
+            if event.keyval in (Gdk.KEY_Return, Gdk.KEY_KP_Enter) and (state & Gdk.ModifierType.SHIFT_MASK):
+                self.find_prev()
+                return True
+            return False
+
+        def find_next(self) -> None:
+            if not self.search_entry.get_text():
+                return
+            if self.find_controller.get_search_text() != self.search_entry.get_text():
+                self._run_find()
+            else:
+                self.find_controller.search_next()
+
+        def find_prev(self) -> None:
+            if not self.search_entry.get_text():
+                return
+            if self.find_controller.get_search_text() != self.search_entry.get_text():
+                self._run_find()
+            else:
+                self.find_controller.search_previous()
+
+        def _on_counted_matches(self, _ctrl, count: int) -> None:
+            if not self.search_entry.get_text():
+                self.search_count_label.set_text("")
+            elif count > self._find_max:
+                self.search_count_label.set_text(f"{self._find_max}+")
+            else:
+                self.search_count_label.set_text(str(count))
+
+        def _on_find_failed(self, _ctrl) -> None:
+            if self.search_entry.get_text():
+                self.search_count_label.set_text("0")
 
         def adjust_zoom(self, delta: float) -> float:
             cur = float(self.webview.get_zoom_level())
@@ -476,6 +587,15 @@ def create_preview_window(
         def _on_key_press(self, _win, event) -> bool:
             state = event.state & Gtk.accelerator_get_default_mod_mask()
             if state & Gdk.ModifierType.CONTROL_MASK:
+                if event.keyval in (Gdk.KEY_f, Gdk.KEY_F):
+                    self.open_find()
+                    return True
+                if event.keyval in (Gdk.KEY_g, Gdk.KEY_G) and self.search_bar.get_search_mode():
+                    if state & Gdk.ModifierType.SHIFT_MASK:
+                        self.find_prev()
+                    else:
+                        self.find_next()
+                    return True
                 if event.keyval in (Gdk.KEY_plus, Gdk.KEY_equal, Gdk.KEY_KP_Add):
                     self.adjust_zoom(0.1)
                     return True
@@ -485,6 +605,15 @@ def create_preview_window(
                 if event.keyval in (Gdk.KEY_0, Gdk.KEY_KP_0):
                     self.reset_zoom()
                     return True
+            if event.keyval == Gdk.KEY_F3 and self.search_bar.get_search_mode():
+                if state & Gdk.ModifierType.SHIFT_MASK:
+                    self.find_prev()
+                else:
+                    self.find_next()
+                return True
+            if event.keyval == Gdk.KEY_Escape and self.search_bar.get_search_mode():
+                self.close_find()
+                return True
             return False
 
         def _on_scroll_event(self, _webview, event) -> bool:

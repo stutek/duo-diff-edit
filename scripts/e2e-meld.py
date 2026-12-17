@@ -490,6 +490,18 @@ def run_tests() -> int:
                     check(pw.webview.get_tooltip_text() == "https://example.com/x", "preview: hovering a link shows its address")
                     pw._on_mouse_target(pw.webview, _Hit(None), 0)
                     check(pw.webview.get_tooltip_text() is None, "preview: leaving the link hides the tooltip")
+                    # Ctrl+F search in Preview (case-insensitive match count + Esc closes)
+                    check(not pw.search_bar.get_search_mode(), "preview find: search bar closed initially")
+                    check(pw._on_key_press(None, make_key_event(Gdk.KEY_f, Gdk.ModifierType.CONTROL_MASK)) is True, "preview find: Ctrl+F handled")
+                    check(pw.search_bar.get_search_mode(), "preview find: Ctrl+F opens search bar")
+                    pw.search_entry.set_text("VRSTICA 19")
+                    pw._run_find()
+                    check(
+                        wait_until(lambda: pw.search_count_label.get_text() == "11"),
+                        f"preview find: counted 11 matches for 'VRSTICA 19' (got {pw.search_count_label.get_text()!r})",
+                    )
+                    check(pw._on_key_press(None, make_key_event(Gdk.KEY_Escape)) is True, "preview find: Esc handled")
+                    check(not pw.search_bar.get_search_mode() and pw.search_count_label.get_text() == "", "preview find: Esc closes search bar and clears count")
                     pw.update(str(doc_path), doc_path.read_text(encoding="utf-8"))
                     pump(0.3)
 
