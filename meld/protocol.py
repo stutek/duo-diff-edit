@@ -494,6 +494,35 @@ def _norm_tok(tok: str) -> str:
     return "  " if len(tok) >= 2 and tok.strip() == "" else tok
 
 
+def _semantic_cleanup(ops, toks_a, toks_b) -> List[Tuple[str, int, int, int, int]]:
+    """Fold a short equal run between two changes into one change (diff-match-patch's semantic rule:
+    an equality no longer than the edits on both sides of it). Two unrelated paragraphs otherwise
+    "match" on stray words like "v", "na", "je", and the colours break into scattered single words."""
+    ops = [list(o) for o in ops]
+
+    def chars(toks, i1: int, i2: int) -> int:
+        return sum(len(t[0]) for t in toks[i1:i2])
+
+    changed = True
+    while changed:
+        changed = False
+        for k in range(1, len(ops) - 1):
+            tag, i1, i2, _j1, _j2 = ops[k]
+            prev, nxt = ops[k - 1], ops[k + 1]
+            if tag != "equal" or prev[0] == "equal" or nxt[0] == "equal":
+                continue
+            eq = chars(toks_a, i1, i2)
+            words = sum(1 for t in toks_a[i1:i2] if t[0].strip())
+            before = max(chars(toks_a, prev[1], prev[2]), chars(toks_b, prev[3], prev[4]))
+            after = max(chars(toks_a, nxt[1], nxt[2]), chars(toks_b, nxt[3], nxt[4]))
+            # A real shared phrase (3+ words) stays plain even between two long edits such as links.
+            if words <= 2 and eq <= before and eq <= after:
+                ops[k - 1:k + 2] = [["replace", prev[1], nxt[2], prev[3], nxt[4]]]
+                changed = True
+                break
+    return [tuple(o) for o in ops]  # type: ignore[misc]
+
+
 def _tokenize_lines_block(lines: List[str], base_line: int) -> List[Tuple[str, Tuple[int, int], Tuple[int, int]]]:
     """Tokenize a slice of lines into (text, (start_line, start_col), (end_line, end_col))."""
     out: List[Tuple[str, Tuple[int, int], Tuple[int, int]]] = []
@@ -589,7 +618,7 @@ def diff_words(lines_a: List[str], lines_b: List[str]) -> List[dict]:
                     [_norm_tok(t[0]) for t in toks_b],
                     autojunk=False,
                 )
-                for wtag, wi1, wi2, wj1, wj2 in wsm.get_opcodes():
+                for wtag, wi1, wi2, wj1, wj2 in _semantic_cleanup(wsm.get_opcodes(), toks_a, toks_b):
                     if wtag == "equal":
                         continue
                     a_start = toks_a[wi1][1] if wi1 < len(toks_a) else len(lines_a[la])
@@ -615,7 +644,7 @@ def diff_words(lines_a: List[str], lines_b: List[str]) -> List[dict]:
                 [_norm_tok(t[0]) for t in toks_b],
                 autojunk=False,
             )
-            for wtag, wi1, wi2, wj1, wj2 in wsm.get_opcodes():
+            for wtag, wi1, wi2, wj1, wj2 in _semantic_cleanup(wsm.get_opcodes(), toks_a, toks_b):
                 if wtag == "equal":
                     continue
                 a0 = toks_a[wi1][1] if wi1 < len(toks_a) else end_a

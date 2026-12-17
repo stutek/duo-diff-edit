@@ -129,6 +129,19 @@ class ProtocolTest(unittest.TestCase):
         self.assertEqual(changes[1]["a"], ((0, 17), (0, 22)))
         self.assertEqual(changes[1]["b"], ((0, 17), (0, 22)))
 
+        # A rewritten paragraph against unrelated lines is ONE change, not words scattered around
+        # stray matches ("v", "na", "je"); a shared phrase of 3+ words between two links stays plain.
+        sc = protocol.diff_words(
+            ["Uvod: saj vas cenovne spremembe in nehotna poraba lahko zelo neprijetno presenetijo."],
+            ["Uvod: zneski v evrih po tečaju ECB,", "", "* stane 200 USD na mesec in je v virih projekta ni."],
+        )
+        self.assertEqual(len(sc), 1)
+        lk = protocol.diff_words(
+            ["omogoča mejo ([vir](https://x.example/aaaaaaaaaaaaaaaa)), a to pomeni, da agent ne bo deloval ([vir](https://x.example/bbbbbbbbbbbbbbbb))."],
+            ["omogoča mejo, a to pomeni, da agent ne bo deloval."],
+        )
+        self.assertEqual(len(lk), 2)
+
         # Trailing whitespace at end of line counts as a change
         tw = protocol.diff_words(["x y", "odgovori. "], ["x y", "odgovori."])
         self.assertEqual(len(tw), 1)
