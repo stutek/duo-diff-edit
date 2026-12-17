@@ -339,6 +339,7 @@ def build_classes():
             self._stage_cache: List[dict] = []
             self._word_colors_timer: Optional[int] = None
             self._transfer_depth = 0
+            self._last_step: Optional[Tuple[Tuple[int, int], int]] = None
             self._cursor_active: Dict[int, List[Tuple[Tuple[int, int], Tuple[int, int]]]] = {}
             self._pad_tags: List[Gtk.TextTag] = []
             self._pad_timers: Dict[int, int] = {}
@@ -1334,33 +1335,53 @@ def build_classes():
             self._pending_stage_cursor = (self.pane_working, self._cursor_pos(self.pane_working))
             return True
 
-        def step_word(self, pane: int, direction: int) -> Optional[dict]:
+        def step_word(self, pane: int, direction: int, *, only: Optional[str] = None) -> Optional[dict]:
+            """Shift+Alt+Up/Down: step to the next/previous word change of the cursor's pane; focus never moves.
+
+            Middle (Working) stops at yellow (Proposal <-> Working) AND green (Working <-> Git index)
+            changes, in text order; Left stops only at yellow, Right only at green. The auto-advance after
+            a transfer passes `only` (the kind just transferred, so the next Shift+Alt+Right does the same).
+            """
             self._clear_word_mirror()
             self._clear_pending_stage()
-            changes = self._word_changes()
-            if changes and pane in (self.pane_proposal, self.pane_working):
+            kinds = {
+                self.pane_proposal: ("proposal",),
+                self.pane_working: ("proposal", "stage"),
+                self.pane_git: ("stage",),
+            }.get(pane, ())
+            if only is not None:
+                kinds = tuple(k for k in kinds if k == only)
+            entries = []
+            if "proposal" in kinds:
+                side = "a" if pane == self.pane_proposal else "b"
+                entries += [(ch[side][0], 0, "proposal", ch) for ch in self._word_changes()]
+            if "stage" in kinds and self.pane_git is not None:
+                side = "b" if pane == self.pane_git else "a"
+                entries += [(ch[side][0], 1, "stage", ch) for ch in self._stage_word_changes()]
+            if not entries:
+                return None
+            entries.sort(key=lambda e: (e[0], e[1]))
+
+            ref = self._cursor_pos(pane)
+            last = self._last_step
+            idx: Optional[int] = None
+            if last is not None and last[0] == pane and last[1] == ref:
+                # Cursor still where the last step left it: move by index, so changes sharing a start are not skipped
+                cur_idx = next((i for i, e in enumerate(entries) if (pane, e[0], e[1]) == last), None)
+                if cur_idx is not None:
+                    idx = (cur_idx + (1 if direction > 0 else -1)) % len(entries)
+            if idx is None:
+                if direction > 0:
+                    idx = next((i for i, e in enumerate(entries) if e[0] > ref), 0)
+                else:
+                    idx = next((i for i in range(len(entries) - 1, -1, -1) if entries[i][0] < ref), len(entries) - 1)
+
+            start, order, kind, chosen = entries[idx]
+            self._last_step = (pane, start, order)
+            if kind == "proposal":
                 side = "a" if pane == self.pane_proposal else "b"
                 other_pane = self.pane_working if pane == self.pane_proposal else self.pane_proposal
                 other_side = "b" if side == "a" else "a"
-                cur = self._cursor_pos(pane)
-
-                idx: Optional[int] = None
-                if direction > 0:
-                    for i, ch in enumerate(changes):
-                        if ch[side][0] > cur:
-                            idx = i
-                            break
-                    if idx is None:
-                        idx = 0
-                else:
-                    for i in range(len(changes) - 1, -1, -1):
-                        if changes[i][side][0] < cur:
-                            idx = i
-                            break
-                    if idx is None:
-                        idx = len(changes) - 1
-
-                chosen = changes[idx]
                 buf = self.doc.textbuffer[pane]
                 s_it = self._iter_at(buf, chosen[side][0])
                 e_it = self._iter_at(buf, chosen[side][1])
@@ -1368,9 +1389,11 @@ def build_classes():
                 self.doc.textview[pane].scroll_to_iter(s_it, 0.15, False, 0.0, 0.5)
 
                 obuf = self.doc.textbuffer[other_pane]
-                os_it = self._iter_at(obuf, chosen[other_side][0])
-                oe_it = self._iter_at(obuf, chosen[other_side][1])
-                obuf.apply_tag(self._mirror_tags[other_pane], os_it, oe_it)
+                obuf.apply_tag(
+                    self._mirror_tags[other_pane],
+                    self._iter_at(obuf, chosen[other_side][0]),
+                    self._iter_at(obuf, chosen[other_side][1]),
+                )
                 self.mirrored = {
                     "pane": other_pane,
                     "mode": "proposal",
@@ -1379,33 +1402,11 @@ def build_classes():
                 }
                 return chosen
 
-            # No Proposal <-> Working diffs left (or cursor is in Git index pane): walk Working <-> Git index in green
-            if self.pane_git is None:
-                return None
-            stage_changes = self._stage_word_changes()
-            if not stage_changes:
-                return None
-            walk_pane = self.pane_git if pane == self.pane_git else self.pane_working
-            side = "b" if walk_pane == self.pane_git else "a"
-            cur = self._cursor_pos(walk_pane)
-            idx = None
-            if direction > 0:
-                for i, ch in enumerate(stage_changes):
-                    if ch[side][0] > cur:
-                        idx = i
-                        break
-                if idx is None:
-                    idx = 0
-            else:
-                for i in range(len(stage_changes) - 1, -1, -1):
-                    if stage_changes[i][side][0] < cur:
-                        idx = i
-                        break
-                if idx is None:
-                    idx = len(stage_changes) - 1
-
-            chosen = stage_changes[idx]
-            self._highlight_stage_ready(chosen["a"][0], chosen["a"][1], move_cursor=True)
+            self._highlight_stage_ready(chosen["a"][0], chosen["a"][1], move_cursor=(pane == self.pane_working))
+            if pane == self.pane_git:
+                gbuf = self.doc.textbuffer[self.pane_git]
+                gbuf.place_cursor(self._iter_at(gbuf, chosen["b"][0]))
+                self.doc.textview[self.pane_git].scroll_to_iter(self._iter_at(gbuf, chosen["b"][0]), 0.15, False, 0.0, 0.5)
             self.mirrored = {
                 "pane": self.pane_git,
                 "mode": "stage",
@@ -1440,7 +1441,10 @@ def build_classes():
                     explicit_working_span = (ws, we)
                 else:
                     qs, qe = self._selection_range(active_pane)
-                    if qs == qe or (qs, qe) == (ws, we):
+                    # The auto-advance after an accept selects the next yellow word in Middle; while the cursor
+                    # is still where it left it, that selection is not the user's and must not override.
+                    untouched_auto_step = self._pending_stage_cursor == (active_pane, qs)
+                    if qs == qe or (qs, qe) == (ws, we) or untouched_auto_step:
                         explicit_working_span = (ws, we)
 
             sbuf = self.doc.textbuffer[self.pane_working]
@@ -1509,7 +1513,7 @@ def build_classes():
             self._clear_stage_tags()
             # Only advance when we were walking Working <-> Git (no active Proposal <-> Working selection)
             if not self._word_changes():
-                self.step_word(active_pane, 1)
+                self.step_word(active_pane, 1, only="stage")
             return True
 
         @_recolor_after
@@ -1608,7 +1612,7 @@ def build_classes():
                 self._persist_proposal()
                 protocol.emit_event(f"PREFER {first_line}-{last_line}", self.user_file)
                 self._clear_word_mirror()
-                self.step_word(active_pane, 1)
+                self.step_word(active_pane, 1, only="proposal")
             else:
                 protocol.emit_event(f"ACCEPT {first_line}-{last_line}", self.user_file)
                 self._last_accept_pane = active_pane
@@ -1617,7 +1621,7 @@ def build_classes():
                 self._clear_word_mirror()
                 # Step to next proposal word (yellow) so rapid Shift+Alt+Right keeps accepting,
                 # while marking the just-accepted fragment in bright green for instant Ctrl+Shift+Alt+Right staging.
-                self.step_word(active_pane, 1)
+                self.step_word(active_pane, 1, only="proposal")
                 self._highlight_stage_ready(ws, we, move_cursor=False)
             return True
 

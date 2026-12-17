@@ -578,6 +578,74 @@ def run_tests() -> int:
                     "word colours: right after staging the green is gone",
                 )
 
+                # 18e. Shift+Alt+Down: Middle stops at yellow AND green changes, Left only at yellow, Right only at
+                # green; Alt+Down (Meld) from Middle visits every block; focus never leaves the pane
+                def focus(i: int) -> None:
+                    tab.textview[i].grab_focus()
+                    tab.focus_pane = tab.textview[i]
+                    pump(0.05)
+
+                tab.textbuffer[0].set_text("one PROP\n\ntwo same\n\nthree PROP\n")
+                tab.textbuffer[1].set_text("one work\n\ntwo same\n\nthree work\n")
+                tab.textbuffer[2].set_text("one work\n\ntwo GIT\n\nthree work\n")
+                ctrl._persist_git_index()
+                tab.refresh_comparison()
+                ctrl._clear_word_mirror()
+                pump(0.5)
+                down = make_key_event(Gdk.KEY_Down, Gdk.ModifierType.MOD1_MASK | Gdk.ModifierType.SHIFT_MASK)
+                for pane_nav, expected in ((1, ["proposal", "stage", "proposal"]), (0, ["proposal", "proposal", "proposal"]), (2, ["stage", "stage", "stage"])):
+                    buf_nav = tab.textbuffer[pane_nav]
+                    buf_nav.place_cursor(buf_nav.get_start_iter())
+                    ctrl._last_step = None
+                    focus(pane_nav)
+                    seen = []
+                    lines_nav = []
+                    for _ in range(3):
+                        ctrl._on_duo_key_press(tab.textview[pane_nav], down, pane_nav)
+                        seen.append((ctrl.mirrored or {}).get("mode"))
+                        lines_nav.append(ctrl._cursor_pos(pane_nav)[0])
+                    check(
+                        seen == expected and tab.focus_pane is tab.textview[pane_nav],
+                        f"navigation: Shift+Alt+Down in pane {pane_nav} stops at {expected} on lines {lines_nav} ({seen}), focus stays",
+                    )
+                focus(1)
+                b1.place_cursor(b1.get_start_iter())
+                pump(0.1)
+                blk_lines = []
+                for _ in range(2):
+                    tab.next_diff(Gdk.ScrollDirection.DOWN)
+                    pump(0.1)
+                    blk_lines.append(ctrl._cursor_pos(1)[0])
+                check(blk_lines == [2, 4], f"navigation: Alt+Down in Middle visits the green block, then the yellow one ({blk_lines})")
+
+                # 18f. After a transfer the keyboard focus stays in the pane it was in
+                for pane_from, action in ((1, "word"), (0, "word"), (1, "block"), (0, "block"), (1, "stage")):
+                    tab.textbuffer[0].set_text("alpha beta gamma\nsecond PROP line\n")
+                    tab.textbuffer[1].set_text("alpha BETA gamma\nsecond work line\n")
+                    tab.textbuffer[2].set_text("alpha BETA gamma\nsecond work line\n")
+                    ctrl._persist_git_index()
+                    tab.refresh_comparison()
+                    ctrl._clear_word_mirror()
+                    pump(0.3)
+                    focus(pane_from)
+                    buf_from = tab.textbuffer[pane_from]
+                    buf_from.place_cursor(buf_from.get_iter_at_line_offset(0, 7))
+                    pump(0.1)
+                    if action == "word":
+                        done = ctrl.copy_word(0, 1, active_pane=pane_from)
+                    elif action == "block":
+                        done = ctrl.push_block_right(pane_from)
+                    else:
+                        ctrl.copy_word(0, 1, active_pane=pane_from)
+                        done = ctrl.stage_word(pane_from)
+                    pump(0.2)
+                    check(
+                        done and tab.focus_pane is tab.textview[pane_from] and tab.textview[pane_from].is_focus(),
+                        f"focus: after {action} transfer from pane {pane_from} focus stays in pane {pane_from}"
+                        f" (done={done}, focus_pane={[i for i in range(3) if tab.focus_pane is tab.textview[i]]},"
+                        f" is_focus={[tab.textview[i].is_focus() for i in range(3)]})",
+                    )
+
                 # 19. Unsaved Working-pane recovery across SIGTERM/restart
                 rec_doc = repo / "recover.md"
                 rec_doc.write_text("# Disk baseline\n", encoding="utf-8")
