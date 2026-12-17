@@ -63,7 +63,9 @@ Never use a shared temp directory (`/tmp`) for either: another user could read t
 Wake on the user's own Ctrl+S (⌘S), never on autosave: with `files.autoSave` every typing pause writes the file, so a disk watcher wakes you mid-sentence. After the file is saved, the extension writes `<ISO time> SAVE manual left|right <the user's file>` to `$D/duo-diff-edit-events/saves` (File → Save and saves by other extensions or autoSave write nothing: VS Code reports them like a Ctrl+S, so only the key is trusted). The same file has `<ISO time> PREFER <first>-<last> <file>` when the user puts their own text into your proposal (**Prefer mine**) and `<ISO time> ACCEPT <first>-<last> <file>` when they take your block (**Accept suggestion**). Only `SAVE manual` and `PREFER` lines wake you; autosave, `ACCEPT` and pauses never start a round or a new proposal, so the left side does not move while the user works. Wait with a command that exits at its first event line, and re-arm it after each round (in Claude Code a background command notifies only when it exits; or use the Monitor tool, where each stdout line is an event and `-m1` is not needed):
 
 ```bash
-grep -m1 -E " (SAVE manual (left|right)|PREFER [0-9]+-[0-9]+) " < <(tail -n0 -F "$D/duo-diff-edit-events/saves" | grep --line-buffered -F " $F")
+exec 3< <(exec tail -n0 -F "$D/duo-diff-edit-events/saves" 2>/dev/null); T=$!
+while IFS= read -r l <&3; do case "$l" in *" SAVE manual left $F"|*" SAVE manual right $F"|*" PREFER "*" $F") echo "$l"; break;; esac; done
+kill "$T"   # stop tail: a tail left alive keeps the background command open, so it never notifies
 ```
 
 - `SAVE manual right`: the user's file changed (blocks taken, their own text). Read the lines `ACCEPT` and `PREFER` since your last round from the file, judge the change against the project's own criteria, then propose the next round (step 2). `SAVE manual left`: the user kept work on your proposal: keep it, and build the next round on it.
