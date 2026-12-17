@@ -700,6 +700,46 @@ def run_tests() -> int:
                 darkest = min(sum(px(x, y)) for x in range(rx, rx + rw) for y in range(ry, ry + rh))
                 check(darkest < 3 * 80, f"both colours: glyphs stay dark over both halves (darkest RGB sum {darkest})")
 
+                # 18d3. Markdown link wrapping a multi-word phone number in an inserted Working line paints
+                # both halves over the entire phone number — both normally AND when duo-stage-ready is active
+                tab.textbuffer[0].set_text("| 3 | ALTUS+ | [+386 59 055 950](tel:+38659055950) |\n")
+                tab.textbuffer[1].set_text("| 3 | ALTUS+ | +386 59 055 950 |\n")
+                tab.textbuffer[2].set_text("")
+                ctrl._persist_git_index()
+                tab.refresh_comparison()
+                ctrl._clear_word_mirror()
+                ctrl._refresh_word_colors_now()
+                pump(0.3)
+                phone_s = b1.get_iter_at_line_offset(0, len("| 3 | ALTUS+ | "))
+                phone_e = b1.get_iter_at_line_offset(0, len("| 3 | ALTUS+ | +386 59 055 950"))
+                check(
+                    phone_s.has_tag(ctrl._both_tags[1])
+                    and b1.get_iter_at_line_offset(0, len("| 3 | ALTUS+ | +386 59 ")).has_tag(ctrl._both_tags[1]),
+                    "phone link wrapper: entire '+386 59 055 950' in Working is marked duo-word-both",
+                )
+                ctrl._highlight_stage_ready((0, 0), (0, len("| 3 | ALTUS+ | +386 59 055 950 |")))
+                pump(0.2)
+                surf2 = cairo.ImageSurface(cairo.FORMAT_RGB24, max(1, alloc.width), max(1, alloc.height))
+                scr2 = cairo.Context(surf2)
+                scr2.set_source_rgb(1, 1, 1)
+                scr2.paint()
+                tv1.draw(scr2)
+                surf2.flush()
+                (prx, pry, prw, prh), = ctrl._span_rects(tv1, phone_s, phone_e)
+                data2, stride2 = surf2.get_data(), surf2.get_stride()
+
+                def px2(x: int, y: int):
+                    o = y * stride2 + x * 4
+                    return (data2[o + 2], data2[o + 1], data2[o])
+
+                ptop, pbot = px2(prx + 1, pry + 1), px2(prx + 1, pry + prh // 2 + 2)
+                check(
+                    ptop == (0xfd, 0xe0, 0x47) and pbot == (0x4a, 0xde, 0x80),
+                    f"phone link wrapper over duo-stage-ready: active yellow top {ptop} and active green bottom {pbot}",
+                )
+                pdark = min(sum(px2(x, y)) for x in range(prx, prx + prw) for y in range(pry, pry + prh))
+                check(pdark < 3 * 80, f"phone link wrapper: glyphs stay dark over active two-half fill (darkest {pdark})")
+
                 # 18e. Shift+Alt+Down: Middle stops at yellow AND green changes, Left only at yellow, Right only at
                 # green; Alt+Down (Meld) from Middle visits every block; focus never leaves the pane
                 def focus(i: int) -> None:

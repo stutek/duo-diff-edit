@@ -344,6 +344,7 @@ def build_classes():
             self._perm_prop_tags: List[Gtk.TextTag] = []
             self._perm_stage_tags: List[Gtk.TextTag] = []
             self._both_tags: List[Gtk.TextTag] = []
+            self._both_stage_tags: List[Gtk.TextTag] = []
             self._both_spans: List[Tuple[Tuple[int, int], Tuple[int, int]]] = []
             self._word_cache: List[dict] = []
             self._stage_cache: List[dict] = []
@@ -414,6 +415,17 @@ def build_classes():
                     underline=Pango.Underline.DOUBLE,
                 )
                 self._stage_tags.append(stag)
+                # Active duo-stage-ready overlapping a Proposal diff: white background with bold + double
+                # underline so _draw_both_halves paints crisp active yellow (top) + active green (bottom).
+                self._both_stage_tags.append(
+                    buf.create_tag(
+                        "duo-word-both-stage",
+                        background="#ffffff",
+                        foreground="#052e16",
+                        weight=Pango.Weight.BOLD,
+                        underline=Pango.Underline.DOUBLE,
+                    )
+                )
                 # Collapse excess Markdown table-alignment spaces visually (size=1 Pango unit ≈ 0 px,
                 # invisible=False) so UAX #14 never orphans words before 60-90 spaces while every byte
                 # stays 100% intact for get_text(..., False), diff, chunk copy, save, and git staging.
@@ -622,6 +634,7 @@ def build_classes():
                     if s0 < s1:
                         self._both_spans.append((s0, s1))
                         self._apply_span_tag(self.pane_working, self._both_tags, (s0, s1))
+            self._sync_both_stage_tag()
             self._update_cursor_active()
             for i in range(doc.num_panes):
                 doc.textview[i].queue_draw()
@@ -685,25 +698,44 @@ def build_classes():
             doc = self.doc
             return next((i for i in range(doc.num_panes) if doc.focus_pane is doc.textview[i]), None)
 
+        def _sync_both_stage_tag(self) -> None:
+            """Keep white-backed bold+underline tag on Working spans that have both duo-stage-ready and a Proposal diff."""
+            pane = self.pane_working
+            buf = self.doc.textbuffer[pane]
+            s_all, e_all = buf.get_bounds()
+            buf.remove_tag(self._both_stage_tags[pane], s_all, e_all)
+            if not self._both_spans:
+                return
+            stag = self._stage_tags[pane]
+            mtag = self._mirror_tags[pane]
+            for s0, s1 in self._both_spans:
+                s, e = self._iter_at(buf, s0), self._iter_at(buf, s1)
+                if s.has_tag(stag) and not s.has_tag(mtag):
+                    buf.apply_tag(self._both_stage_tags[pane], s, e)
+
         def _draw_both_halves(self, tv, cr) -> None:
             """Paint each 'differs from both sides' span yellow on top and green below. MULTIPLY over the
             white tag background gives the pure colours and keeps the dark glyphs dark."""
             if not self._both_spans:
                 return
             buf = self.doc.textbuffer[self.pane_working]
-            busy_tags = (self._mirror_tags[self.pane_working], self._stage_tags[self.pane_working])
+            mtag = self._mirror_tags[self.pane_working]
+            stag = self._stage_tags[self.pane_working]
             cr.save()
             cr.set_operator(cairo.OPERATOR_MULTIPLY)
             for s0, s1 in self._both_spans:
                 s, e = self._iter_at(buf, s0), self._iter_at(buf, s1)
-                if any(s.has_tag(t) for t in busy_tags):
-                    continue  # the active highlight of a transfer wins
+                if s.has_tag(mtag):
+                    continue  # the active yellow highlight of a proposal transfer wins
+                active_stage = s.has_tag(stag)
+                top_rgb = _rgb("#fde047" if active_stage else WORD_YELLOW)
+                bot_rgb = _rgb("#4ade80" if active_stage else WORD_GREEN)
                 for x, y, w, h in self._span_rects(tv, s, e):
                     top = h // 2
-                    cr.set_source_rgb(*_rgb(WORD_YELLOW))
+                    cr.set_source_rgb(*top_rgb)
                     cr.rectangle(x, y, w, top)
                     cr.fill()
-                    cr.set_source_rgb(*_rgb(WORD_GREEN))
+                    cr.set_source_rgb(*bot_rgb)
                     cr.rectangle(x, y + top, w, h - top)
                     cr.fill()
             cr.restore()
@@ -1534,6 +1566,7 @@ def build_classes():
             for i in range(self.doc.num_panes):
                 buf = self.doc.textbuffer[i]
                 buf.remove_tag(self._stage_tags[i], buf.get_start_iter(), buf.get_end_iter())
+                buf.remove_tag(self._both_stage_tags[i], buf.get_start_iter(), buf.get_end_iter())
                 self.doc.textview[i].queue_draw()
 
         def _clear_word_mirror(self) -> None:
@@ -1541,6 +1574,7 @@ def build_classes():
                 buf = self.doc.textbuffer[i]
                 buf.remove_tag(self._mirror_tags[i], buf.get_start_iter(), buf.get_end_iter())
                 buf.remove_tag(self._stage_tags[i], buf.get_start_iter(), buf.get_end_iter())
+                buf.remove_tag(self._both_stage_tags[i], buf.get_start_iter(), buf.get_end_iter())
                 self.doc.textview[i].queue_draw()
             self.mirrored = None
 
@@ -1640,6 +1674,8 @@ def build_classes():
                     s_it.backward_char()
             if not s_it.equal(e_it):
                 buf.apply_tag(self._stage_tags[pane], s_it, e_it)
+                if pane == self.pane_working:
+                    self._sync_both_stage_tag()
 
         def _highlight_stage_ready(
             self,

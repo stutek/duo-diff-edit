@@ -494,6 +494,19 @@ def _norm_tok(tok: str) -> str:
     return "  " if len(tok) >= 2 and tok.strip() == "" else tok
 
 
+def _wraps_md_link(toks, p1: int, p2: int, eq1: int, eq2: int, n1: int, n2: int) -> bool:
+    """True when `prev` leaves `[` unclosed, `eq` is the link label (no `]` or newline), and `nxt`
+    closes it with `](` — e.g. `[+386 59 055 950](tel:+38659055950)` wrapping `+386 59 055 950`."""
+    prev_txt = "".join(t[0] for t in toks[p1:p2])
+    if "[" not in prev_txt or prev_txt.rfind("[") < prev_txt.rfind("]"):
+        return False
+    eq_txt = "".join(t[0] for t in toks[eq1:eq2])
+    if "]" in eq_txt or "\n" in eq_txt:
+        return False
+    nxt_txt = "".join(t[0] for t in toks[n1:n2])
+    return nxt_txt.startswith("](")
+
+
 def _semantic_cleanup(ops, toks_a, toks_b) -> List[Tuple[str, int, int, int, int]]:
     """Fold a short equal run between two changes into one change (diff-match-patch's semantic rule:
     an equality no longer than the edits on both sides of it). Two unrelated paragraphs otherwise
@@ -507,7 +520,7 @@ def _semantic_cleanup(ops, toks_a, toks_b) -> List[Tuple[str, int, int, int, int
     while changed:
         changed = False
         for k in range(1, len(ops) - 1):
-            tag, i1, i2, _j1, _j2 = ops[k]
+            tag, i1, i2, j1, j2 = ops[k]
             prev, nxt = ops[k - 1], ops[k + 1]
             if tag != "equal" or prev[0] == "equal" or nxt[0] == "equal":
                 continue
@@ -515,8 +528,13 @@ def _semantic_cleanup(ops, toks_a, toks_b) -> List[Tuple[str, int, int, int, int
             words = sum(1 for t in toks_a[i1:i2] if t[0].strip())
             before = max(chars(toks_a, prev[1], prev[2]), chars(toks_b, prev[3], prev[4]))
             after = max(chars(toks_a, nxt[1], nxt[2]), chars(toks_b, nxt[3], nxt[4]))
-            # A real shared phrase (3+ words) stays plain even between two long edits such as links.
-            if words <= 2 and eq <= before and eq <= after:
+            # A real shared phrase (3+ words) stays plain even between two long edits such as links,
+            # unless the two edits are the `[` and `](url)` wrapper of a single Markdown link around it.
+            if (
+                (words <= 2 and eq <= before and eq <= after)
+                or _wraps_md_link(toks_a, prev[1], prev[2], i1, i2, nxt[1], nxt[2])
+                or _wraps_md_link(toks_b, prev[3], prev[4], j1, j2, nxt[3], nxt[4])
+            ):
                 ops[k - 1:k + 2] = [["replace", prev[1], nxt[2], prev[3], nxt[4]]]
                 changed = True
                 break

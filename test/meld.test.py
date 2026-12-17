@@ -382,6 +382,36 @@ class ProtocolTest(unittest.TestCase):
             ["# Naslov 1", "## Sekcija 2b"],
         )
 
+    def test_diff_words_folds_markdown_link_wrapper(self):
+        # Regression (line 115): Markdown link wrapping a 4-word phone number must be ONE change
+        a = ["| 3 | ALTUS+ | [+386 59 055 950](tel:+38659055950) |"]
+        b = ["| 3 | ALTUS+ | +386 59 055 950 |"]
+        ch = protocol.diff_words(a, b)
+        self.assertEqual(len(ch), 1)
+        self.assertEqual(a[0][ch[0]["a"][0][1]:ch[0]["a"][1][1]], "[+386 59 055 950](tel:+38659055950)")
+        self.assertEqual(b[0][ch[0]["b"][0][1]:ch[0]["b"][1][1]], "+386 59 055 950")
+
+        # Symmetric reverse (Working wraps plain text into a link)
+        ch_rev = protocol.diff_words(b, a)
+        self.assertEqual(len(ch_rev), 1)
+        self.assertEqual(b[0][ch_rev[0]["a"][0][1]:ch_rev[0]["a"][1][1]], "+386 59 055 950")
+        self.assertEqual(a[0][ch_rev[0]["b"][0][1]:ch_rev[0]["b"][1][1]], "[+386 59 055 950](tel:+38659055950)")
+
+        # Email link wrapper
+        ea = ["Contact [info@foo.si](mailto:info@foo.si) now"]
+        eb = ["Contact info@foo.si now"]
+        ech = protocol.diff_words(ea, eb)
+        self.assertEqual(len(ech), 1)
+        self.assertEqual(eb[0][ech[0]["b"][0][1]:ech[0]["b"][1][1]], "info@foo.si")
+
+        # Shared multi-word phrase between two separate links must NOT be folded
+        sa = ["[one link](u1) alpha beta gamma delta [two link](u2)"]
+        sb = ["one link alpha beta gamma delta two link"]
+        sch = protocol.diff_words(sa, sb)
+        self.assertEqual(len(sch), 2)
+        self.assertEqual(sb[0][sch[0]["b"][0][1]:sch[0]["b"][1][1]], "one link")
+        self.assertEqual(sb[0][sch[1]["b"][0][1]:sch[1]["b"][1][1]], "two link")
+
 
 if __name__ == "__main__":
     unittest.main()
