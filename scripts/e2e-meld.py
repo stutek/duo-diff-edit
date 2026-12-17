@@ -129,6 +129,18 @@ def run_tests() -> int:
             ev.state = Gdk.ModifierType(state)
             return ev
 
+        # Record every message bar Meld raises during the whole run (every bar goes through
+        # new_from_text_and_icon), so a bar that appears anywhere, even briefly, fails the run.
+        from meld.ui.msgarea import MsgAreaController
+        shown_bars: list = []
+        _orig_new_bar = MsgAreaController.new_from_text_and_icon
+
+        def _recording_new_bar(self, icon_name, primary, secondary=None, buttons=None):
+            shown_bars.append(primary)
+            return _orig_new_bar(self, icon_name, primary, secondary, buttons)
+
+        MsgAreaController.new_from_text_and_icon = _recording_new_bar
+
         DuoApp, _, _ = duo_meld.build_classes()
         app = DuoApp(watch_mailbox=True)
         app.set_flags(app.get_flags() | Gio.ApplicationFlags.NON_UNIQUE)
@@ -720,6 +732,11 @@ def run_tests() -> int:
 
         app.connect("activate", _on_activate)
         app.run(["duo-diff-edit-e2e"])
+        # Only Meld's own "identical" notice may appear; any warning ("changed on disk", read
+        # errors, save conflicts, ...) over a Duo pane is a regression.
+        allowed_bars = {"Files are identical"}
+        unexpected = sorted({b for b in shown_bars if b not in allowed_bars})
+        check(not unexpected, f"no unexpected Meld message bar during the whole run {unexpected}")
     finally:
         shutil.rmtree(tmp_root, ignore_errors=True)
         shutil.rmtree(plain_dir, ignore_errors=True)
