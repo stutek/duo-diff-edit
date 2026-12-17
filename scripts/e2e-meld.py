@@ -198,11 +198,16 @@ def run_tests() -> int:
 
                 # 5. BUSY freeze + BUSY-ACK + thaw + stale BUSY ignored + stays readonly after thaw
                 busy_path = protocol.busy_of(str(doc_path))
+                msg_before = tab.msgarea_mgr[0].get_msg_id()
                 protocol.atomic_write_private(busy_path, "")
                 check(wait_until(lambda: ctrl._busy and not tab.textview[0].get_editable()), "busy: signal freezes Left pane")
                 check(f" BUSY-ACK {doc_path}" in protocol.events_file().read_text(encoding="utf-8"), "busy: BUSY-ACK emitted")
+                dimmed = lambda: tab.textview[0].get_style_context().has_class("duo-busy")
+                check(dimmed(), "busy: the freeze dims the Left pane")
+                check(tab.msgarea_mgr[0].get_msg_id() == msg_before, "busy: no message bar shifts the Left text")
                 busy_path.unlink()
                 check(wait_until(lambda: not ctrl._busy and tab.textview[0].get_editable()), "busy: deleting signal thaws Left pane")
+                check(not dimmed(), "busy: thaw removes the dimming")
                 check(ctrl._on_duo_key_press(tab.textview[0], make_key_event(Gdk.KEY_x), 0) is True, "readonly: Left still blocks typing after BUSY thaw")
 
                 # Stale BUSY (>10 min old) must be ignored

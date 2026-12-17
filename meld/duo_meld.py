@@ -49,7 +49,6 @@ APP_NAME = "Duo Diff Edit"
 LINKMAP_WIDTH = 4        # Meld default is 50 px
 ACTIONGUTTER_WIDTH = 13  # Meld default is 20 px; 12 px arrow icons need 13 px (11 px button + 1 px each side)
 LINENUM_XPAD = 1         # Meld default is 3 px on each side of the line numbers
-
 # Set Wayland app_id / X11 WM_CLASS immediately before any GTK/GDK display init
 GLib.set_prgname(APP_ID)
 Gdk.set_program_class(APP_ID)
@@ -988,20 +987,20 @@ def build_classes():
             if buf.get_modified():
                 self._persist_proposal()
             self._busy = True
-            self.doc.textview[self.pane_proposal].set_editable(False)
-            self.doc.textview[self.pane_proposal].get_style_context().add_class("duo-busy")
-            self.doc.msgarea_mgr[self.pane_proposal].new_from_text_and_icon(
-                "content-loading-symbolic",
-                "The agent is writing a proposal…",
-                "Left pane is frozen until the proposal arrives.",
-            )
+            view = self.doc.textview[self.pane_proposal]
+            view.set_editable(False)
+            # Dim and explain in a tooltip, without a message bar: the bar pushed the Left text
+            # down and back on every round, which scroll sync carried into the Working pane.
+            view.get_style_context().add_class("duo-busy")
+            view.set_tooltip_text("The agent is writing a proposal; the Left pane and transfers are frozen.")
             protocol.emit_event("BUSY-ACK", self.user_file)
 
         def _thaw_proposal(self) -> None:
             self._busy = False
-            self.doc.textview[self.pane_proposal].set_editable(True)
-            self.doc.textview[self.pane_proposal].get_style_context().remove_class("duo-busy")
-            self.doc.msgarea_mgr[self.pane_proposal].clear()
+            view = self.doc.textview[self.pane_proposal]
+            view.set_editable(True)
+            view.get_style_context().remove_class("duo-busy")
+            view.set_tooltip_text(None)
 
         # --- Persist proposal / stage to git index ------------------------------
 

@@ -45,7 +45,7 @@ Files outside a git repository open cleanly in 2-pane mode (`Proposal | Working`
 | Jump to owning agent session               | `↗ <label>` in header           | `Ctrl+Shift+A`           |
 
 - **Table-padding preservation & clean wrapping:** copying a word or selection inside a space-padded Markdown table cell rebalances trailing spaces before `|` atomically in the same Undo step, avoiding phantom whitespace conflicts. Excess table-alignment spaces before `|` are also visually collapsed (`size=1` Pango tag, `invisible=False`) so long padded table rows wrap naturally without orphan words while every space byte stays intact on disk, in diffs, and in git.
-- **BUSY freeze:** while an agent computes (`$D/duo-diff-edit-busy/<file>`), the Left pane locks, dims, emits `BUSY-ACK`, and thaws automatically when the agent finishes (stale signals older than 10 min are ignored).
+- **BUSY freeze:** while an agent computes (`$D/duo-diff-edit-busy/<file>`), the Left pane locks, dims (a tooltip says why; no message bar, so neither pane's text moves), blocks transfers to and from it, emits `BUSY-ACK`, and thaws automatically when the agent finishes (stale signals older than 10 min are ignored).
 - **Agent session jump:** agents register their session in `$D/duo-diff-edit-sessions/<file>.json` so `↗ <label>` (`Ctrl+Shift+A`) raises the originating window (KDE Plasma 6 KWin via `qdbus6`, safe deep-link URIs, or X11 `wmctrl`).
 - **Claude Code plugin (`plugin/`):** teaches any shell-capable agent the protocol ([SKILL.md](plugin/skills/duo-diff-edit/SKILL.md)) and provides a band of **📖** buttons above the prompt that open files from the last answer directly in Duo Diff Edit.
 
