@@ -513,6 +513,26 @@ def run_tests() -> int:
                 idx_blk, _ = protocol.git_index_text(str(repo), "report.md")
                 check(idx_blk == blk_left, "block: git index matches Working after Ctrl+Alt+Right")
 
+                # 18b. An inserted empty line: Alt+Right from the line above it (where its gutter arrow sits)
+                # and Shift+Alt+Right at the insertion point both copy the line break
+                ins_left = "para one\n\nnext line\n"
+                ins_mid = "para one\nnext line\n"
+                for mode in ("block", "word"):
+                    tab.textbuffer[0].set_text(ins_left)
+                    tab.textbuffer[1].set_text(ins_mid)
+                    tab.refresh_comparison()
+                    pump(0.2)
+                    tab.textbuffer[1].place_cursor(tab.textbuffer[1].get_iter_at_line(0 if mode == "block" else 1))
+                    if mode == "block":
+                        done = ctrl.push_block_right(1, stage_only=False)
+                    else:
+                        done = ctrl.copy_word(0, 1, active_pane=1)
+                    pump(0.1)
+                    check(
+                        done and duo_meld._buffer_text(tab.textbuffer[1]) == ins_left,
+                        f"empty line ({mode}): inserted empty line copied Left -> Middle",
+                    )
+
                 # 19. Unsaved Working-pane recovery across SIGTERM/restart
                 rec_doc = repo / "recover.md"
                 rec_doc.write_text("# Disk baseline\n", encoding="utf-8")

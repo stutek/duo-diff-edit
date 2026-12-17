@@ -140,6 +140,13 @@ class ProtocolTest(unittest.TestCase):
         self.assertEqual(len(ins), 1)
         self.assertEqual(ins[0]["b"][0], ins[0]["b"][1])
 
+        # Whole inserted lines carry their line break, so an inserted empty line is not a zero-length span
+        el = protocol.diff_words(["para", "", "next"], ["para", "next"])
+        self.assertEqual(el, [{"a": ((1, 0), (2, 0)), "b": ((1, 0), (1, 0))}])
+        # ... and at the end of the text the span takes the line break before the lines
+        ee = protocol.diff_words(["a", "b", ""], ["a", "b"])
+        self.assertEqual(ee, [{"a": ((1, 1), (2, 0)), "b": ((1, 1), (1, 1))}])
+
         # Aligned Markdown table padding spaces must NOT glue onto adjacent changed words
         t_a = ["| ponudba v hrvaščini" + " " * 90 + "|"]
         t_b = ["| ponudba v hrvaščini ali italijanščini" + " " * 72 + "|"]

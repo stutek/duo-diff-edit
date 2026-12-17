@@ -939,10 +939,18 @@ def build_classes():
 
         def _chunk_at_cursor(self, pane: int, src: int, dst: int):
             line = self._cursor_pos(pane)[0]
-            chunk_idx = self.doc.linediffer.locate_chunk(pane, line)[0]
-            if chunk_idx is None:
+            chunk_idx, _prev_idx, next_idx = self.doc.linediffer.locate_chunk(pane, line)
+            if chunk_idx is not None:
+                return self.doc.linediffer.get_chunk(chunk_idx, src, dst)
+            # An insertion (e.g. one empty line) has zero lines in this pane, so no line "contains" it;
+            # its gutter arrow sits at the end of the line above. Accept it from that line too.
+            if next_idx is None:
                 return None
-            return self.doc.linediffer.get_chunk(chunk_idx, src, dst)
+            chunk = self.doc.linediffer.get_chunk(next_idx, src, dst)
+            if chunk is None or pane not in (src, dst):
+                return None
+            start, end = (chunk.start_a, chunk.end_a) if pane == src else (chunk.start_b, chunk.end_b)
+            return chunk if start == end == line + 1 else None
 
         def push_block_right(self, pane: int, *, stage_only: bool = False) -> bool:
             if not stage_only and pane in (self.pane_proposal, self.pane_working):

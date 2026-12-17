@@ -545,6 +545,25 @@ def _trim_common_edges(
     )
 
 
+def _whole_line_spans(
+    lines_a: List[str], i1: int, i2: int, lines_b: List[str], j1: int, j2: int
+) -> Tuple[Tuple[Tuple[int, int], Tuple[int, int]], Tuple[Tuple[int, int], Tuple[int, int]]]:
+    """Spans for an insert/delete hunk of whole lines, including their line breaks.
+
+    Normally each span runs from column 0 of its first line to column 0 of the line after it, so the
+    copied text ends with a newline and the empty side is an insertion point at column 0. At the end
+    of the text (no following line on the empty side) it takes the newline before the lines instead.
+    """
+    at_end = (i1 == i2 and i1 >= len(lines_a)) or (j1 == j2 and j1 >= len(lines_b))
+    if at_end and i1 > 0 and j1 > 0:
+        a0 = (i1 - 1, len(lines_a[i1 - 1]))
+        b0 = (j1 - 1, len(lines_b[j1 - 1]))
+        a1 = (i2 - 1, len(lines_a[i2 - 1])) if i2 > i1 else a0
+        b1 = (j2 - 1, len(lines_b[j2 - 1])) if j2 > j1 else b0
+        return (a0, a1), (b0, b1)
+    return ((i1, 0), (i2, 0)), ((j1, 0), (j2, 0))
+
+
 def diff_words(lines_a: List[str], lines_b: List[str]) -> List[dict]:
     """Return ordered word-level changes between `lines_a` and `lines_b`.
 
@@ -607,6 +626,11 @@ def diff_words(lines_a: List[str], lines_b: List[str]) -> List[dict]:
                 if a0 == a1 and b0 == b1:
                     continue
                 changes.append({"a": (a0, a1), "b": (b0, b1)})
+        elif tag in ("insert", "delete"):
+            # Whole lines exist on one side only: the span must carry their line breaks, otherwise an
+            # inserted empty line is a zero-length span on both sides and nothing gets copied.
+            a_span, b_span = _whole_line_spans(lines_a, i1, i2, lines_b, j1, j2)
+            changes.append({"a": a_span, "b": b_span})
         else:
             a_end_line = max(i1, i2 - 1) if i2 > i1 else i1
             a_end_col = len(lines_a[a_end_line]) if i2 > i1 else 0
