@@ -468,6 +468,13 @@ def build_classes():
             # until the user scrolled. Redraw (and recolour words) after every finished diff.
             doc.linediffer.connect_after("diffs-changed", self._on_diffs_changed)
 
+            # The proposal and the git index change on disk by design and are reloaded silently;
+            # Meld's own file monitor would otherwise race the poll and show a "File … has changed
+            # on disk / Reload" bar over the Left pane after every agent write.
+            for p in (self.pane_proposal, self.pane_git):
+                if p is not None:
+                    doc.textbuffer[p].data.disconnect_by_func(doc.notify_file_changed)
+
             self._timers.append(GLib.timeout_add(400, self._poll_proposal))
             self._timers.append(GLib.timeout_add(300, self._poll_busy))
             self._timers.append(GLib.timeout_add(600, self._poll_session))

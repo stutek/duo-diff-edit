@@ -188,6 +188,10 @@ def run_tests() -> int:
                 check(wait_until(lambda: "First paragraph proposed." in duo_meld._buffer_text(tab.textbuffer[0])), "left: silently reloads agent proposal")
                 check(tab.msgarea_mgr[0].get_msg_id() is None, "left: no reload banner shown")
                 pump(0.15)
+                tab.msgarea_mgr[0].clear()
+                tab.textbuffer[0].data.file_changed_signal.emit()  # Meld's file monitor firing after the poll
+                pump(0.05)
+                check(not tab.msgarea_mgr[0].has_message(), "left: file monitor raises no 'changed on disk' bar")
                 check(w_buf.get_iter_at_mark(w_buf.get_insert()).get_line() == 4, "left reload: Working pane cursor preserved")
 
                 # 4. Read-only typing guard on Left (proposal) & Right (git index), navigation still allowed
@@ -579,6 +583,7 @@ def run_tests() -> int:
                     "word colours: changed word pale yellow on Left and Middle, unchanged word plain",
                 )
                 tab.textview[1].grab_focus()
+                tab.focus_pane = tab.textview[1]  # Xvfb has no window manager: focus-in may never arrive
                 pump(0.1)
                 b1.place_cursor(b1.get_iter_at_line_offset(0, 8))
                 pump(0.1)
