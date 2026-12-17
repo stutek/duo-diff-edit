@@ -53,6 +53,7 @@ Never use a shared temp directory (`/tmp`) for either: another user could read t
    # … read both sides (the left now holds the user's last text), build "$P.new" …
    mv "$P.new" "$P"; rm -f "$B"                                            # write the proposal, then release the left side
    ```
+   Keep the freeze short: it dims the left side and blocks transfers while the user works. With the left side read-only, build `$P.new` from `$F` before freezing (keep the `$F` you built from as `$P.base`), then freeze only to swap it in: `cmp -s "$P.base" "$F" && mv "$P.new" "$P"`, and rebuild if the user saved meanwhile.
    Always delete the signal, also when the round fails (`trap 'rm -f "$B"' EXIT` in a script). Without the extension's new version nothing acknowledges and nothing freezes: the loop ends after 5 s and the old rule below still applies.
    With the left read-only there is no work on it to wait for. Where the user turned that off, do not write while they work on the left: wait until their last `SAVE left` is at least 5 s old. A failed edit ("modified since read") is the right brake: read again and merge.
 3. **The user** takes blocks (`→`), puts their text into your proposal (`←`), stages blocks into git (`→` on the right divider), edits the middle working pane, and saves (`Ctrl+S`).
