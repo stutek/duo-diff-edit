@@ -11,7 +11,7 @@ A thin Python wrapper over the system-installed **Meld** (`3.22+`, GTK3 + GtkSou
 
 ## Modules
 
-- `duo_meld.py`: `DuoApp`, `DuoWindowController`, `DuoDiffController` (3-pane layout, silent reload, BUSY freeze, word-by-word copy with table-padding rebalance, `DiffGrid` draw fix, narrow `8 px` / `13 px` dividers, overlay scrollbars, agent session jump, desktop installer).
+- `duo_meld.py`: `DuoApp`, `DuoWindowController`, `DuoDiffController` (3-pane layout, silent reload, BUSY freeze, word-by-word copy with table-padding rebalance, `DiffGrid` draw fix, narrow `4 px` / `13 px` dividers, `1 px` line-number padding, overlay scrollbars, agent session jump, desktop installer).
 - `preview.py`: in-process `WebKit2GTK 4.1` Markdown preview window with `markdown-it-py` `data-line` bidirectional scroll sync (auto-opens for `.md` files unless `--no-preview`).
 - `protocol.py`: pure-Python mailbox/proposal/events/BUSY/session I/O, git index staging, word diff, and Markdown table-padding adjustment.
 

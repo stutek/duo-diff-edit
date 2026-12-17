@@ -24,7 +24,7 @@ Files outside a git repository open cleanly in 2-pane mode (`Proposal | Working`
 ## Key Features
 
 - **Separate taskbar icon:** runs with its own Wayland/X11 `application_id` (`io.github.stutek.DuoDiffEdit`) and custom SVG icon (`--install-desktop`).
-- **Markdown-ready defaults:** syntax highlighting, `WORD_CHAR` line wrapping, line numbers, synced scrolling across panes, overlay scrollbars, and compact `34 px` dividers (`8 px` link map + `2 × 13 px` action gutters with `12 px` arrows).
+- **Markdown-ready defaults:** syntax highlighting, `WORD_CHAR` line wrapping, line numbers, synced scrolling across panes, overlay scrollbars, and compact `30 px` dividers (`4 px` link map + `2 × 13 px` action gutters with `12 px` arrows) and `1 px` line-number padding.
 - **Synced Markdown Preview window:** opens automatically for `.md` files (toggle with `👁 Preview` or `Ctrl+Shift+V`, disable auto-open with `--no-preview`) as a second `Gtk.Window` inside the same process using `WebKit2GTK 4.1` and `markdown-it-py` — zero HTTP server, live DOM updates, and bidirectional `data-line` lock scrolling.
 - **Block and word-by-word transfer:**
 

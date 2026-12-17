@@ -46,8 +46,9 @@ import preview as md_preview  # noqa: E402
 
 APP_ID = "io.github.stutek.DuoDiffEdit"
 APP_NAME = "Duo Diff Edit"
-LINKMAP_WIDTH = 8        # Meld default is 50 px
-ACTIONGUTTER_WIDTH = 13  # Meld default is 20 px (with 12 px arrow icons)
+LINKMAP_WIDTH = 4        # Meld default is 50 px
+ACTIONGUTTER_WIDTH = 13  # Meld default is 20 px; 12 px arrow icons need 13 px (11 px button + 1 px each side)
+LINENUM_XPAD = 1         # Meld default is 3 px on each side of the line numbers
 
 # Set Wayland app_id / X11 WM_CLASS immediately before any GTK/GDK display init
 GLib.set_prgname(APP_ID)
@@ -389,12 +390,17 @@ def build_classes():
 
                 grid.connect("draw", _on_grid_draw)
 
-            # Narrow Meld's grey dividers (LinkMap 50->8 px, ActionGutter 20->13 px) and use
-            # overlay scrollbars so grey strips between editors drop from ~104 px to 34 px each.
+            # Narrow Meld's grey dividers (LinkMap 50->4 px, ActionGutter 20->13 px, line-number
+            # padding 3->1 px) and use overlay scrollbars: each grey strip between editors is then
+            # 30 px of dividers plus the next pane's line numbers (digits + 2 px).
             for lm_widget in getattr(doc, "linkmap", ()):
                 lm_widget.set_size_request(LINKMAP_WIDTH, -1)
             for gutter in getattr(doc, "actiongutter", ()):
                 gutter.set_size_request(ACTIONGUTTER_WIDTH, -1)
+            for idx in range(doc.num_panes):
+                line_renderer = getattr(doc.textview[idx], "line_renderer", None)
+                if line_renderer is not None:
+                    line_renderer.set_padding(LINENUM_XPAD, 0)
             for sw in getattr(doc, "scrolledwindow", ())[:doc.num_panes]:
                 sw.set_overlay_scrolling(True)
 

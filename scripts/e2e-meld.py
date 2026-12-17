@@ -175,6 +175,8 @@ def run_tests() -> int:
                 ag_widths = [w.get_allocation().width for w in tab.actiongutter[:(tab.num_panes - 1) * 2]]
                 check(all(w == duo_meld.LINKMAP_WIDTH for w in lm_widths), f"narrow dividers: allocated LinkMap width={lm_widths}")
                 check(all(w == duo_meld.ACTIONGUTTER_WIDTH for w in ag_widths), f"narrow dividers: allocated ActionGutter width={ag_widths}")
+                ln_pads = [tab.textview[i].line_renderer.get_padding()[0] for i in range(3)]
+                check(all(p == duo_meld.LINENUM_XPAD for p in ln_pads), f"narrow dividers: line-number padding={ln_pads}")
                 check(tab.props.lock_scrolling is False, "scroll sync: panes synchronized by default (Meld lock_scrolling=False)")
 
                 # 3. Silent reload of Left pane preserves Working cursor and shows no reload banner
