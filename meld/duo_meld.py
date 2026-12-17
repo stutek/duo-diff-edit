@@ -36,6 +36,7 @@ gi.require_version("GtkSource", "4")
 gi.require_version("Pango", "1.0")
 
 from gi.repository import Gdk, Gio, GLib, Gtk, GtkSource, Pango  # noqa: E402
+import cairo  # noqa: E402
 
 HERE = pathlib.Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
@@ -49,6 +50,12 @@ APP_NAME = "Duo Diff Edit"
 LINKMAP_WIDTH = 4        # Meld default is 50 px
 ACTIONGUTTER_WIDTH = 13  # Meld default is 20 px; 12 px arrow icons need 13 px (11 px button + 1 px each side)
 LINENUM_XPAD = 1         # Meld default is 3 px on each side of the line numbers
+WORD_YELLOW = "#fef08a"  # word differs Proposal <-> Working
+WORD_GREEN = "#bbf7d0"   # word differs Working <-> git index
+
+
+def _rgb(hex_colour: str) -> Tuple[float, float, float]:
+    return tuple(int(hex_colour[i:i + 2], 16) / 255 for i in (1, 3, 5))  # type: ignore[return-value]
 # Set Wayland app_id / X11 WM_CLASS immediately before any GTK/GDK display init
 GLib.set_prgname(APP_ID)
 Gdk.set_program_class(APP_ID)
@@ -334,6 +341,8 @@ def build_classes():
             # Permanent word colours: pale yellow = Proposal <-> Working, pale green = Working <-> Git index
             self._perm_prop_tags: List[Gtk.TextTag] = []
             self._perm_stage_tags: List[Gtk.TextTag] = []
+            self._both_tags: List[Gtk.TextTag] = []
+            self._both_spans: List[Tuple[Tuple[int, int], Tuple[int, int]]] = []
             self._word_cache: List[dict] = []
             self._stage_cache: List[dict] = []
             self._word_colors_timer: Optional[int] = None
@@ -377,11 +386,14 @@ def build_classes():
                 self._apply_language(buf)
                 # Created before the active tags so those (and yellow over green) take priority
                 self._perm_stage_tags.append(
-                    buf.create_tag("duo-word-staged", background="#bbf7d0", foreground="#052e16")
+                    buf.create_tag("duo-word-staged", background=WORD_GREEN, foreground="#052e16")
                 )
                 self._perm_prop_tags.append(
-                    buf.create_tag("duo-word-proposed", background="#fef08a", foreground="#111827")
+                    buf.create_tag("duo-word-proposed", background=WORD_YELLOW, foreground="#111827")
                 )
+                # A Middle word that differs from BOTH sides: white here, then painted half yellow (top)
+                # and half green (bottom) by _draw_both_halves, so neither difference hides the other.
+                self._both_tags.append(buf.create_tag("duo-word-both", background="#ffffff", foreground="#111827"))
                 tag = buf.create_tag(
                     "duo-word-mirror",
                     background="#fde047",
@@ -538,6 +550,7 @@ def build_classes():
                 s, e = buf.get_bounds()
                 buf.remove_tag(self._perm_prop_tags[i], s, e)
                 buf.remove_tag(self._perm_stage_tags[i], s, e)
+                buf.remove_tag(self._both_tags[i], s, e)
             self._word_cache = self._word_changes()
             for ch in self._word_cache:
                 self._apply_span_tag(self.pane_proposal, self._perm_prop_tags, ch["a"])
@@ -546,6 +559,14 @@ def build_classes():
             for ch in self._stage_cache:
                 self._apply_span_tag(self.pane_working, self._perm_stage_tags, ch["a"])
                 self._apply_span_tag(self.pane_git, self._perm_stage_tags, ch["b"])
+            # Middle text that differs from the proposal AND from the git index
+            self._both_spans = []
+            for pc in self._word_cache:
+                for sc in self._stage_cache:
+                    s0, s1 = max(pc["b"][0], sc["a"][0]), min(pc["b"][1], sc["a"][1])
+                    if s0 < s1:
+                        self._both_spans.append((s0, s1))
+                        self._apply_span_tag(self.pane_working, self._both_tags, (s0, s1))
             self._update_cursor_active()
             for i in range(doc.num_panes):
                 doc.textview[i].queue_draw()
@@ -609,7 +630,32 @@ def build_classes():
             doc = self.doc
             return next((i for i in range(doc.num_panes) if doc.focus_pane is doc.textview[i]), None)
 
+        def _draw_both_halves(self, tv, cr) -> None:
+            """Paint each 'differs from both sides' span yellow on top and green below. MULTIPLY over the
+            white tag background gives the pure colours and keeps the dark glyphs dark."""
+            if not self._both_spans:
+                return
+            buf = self.doc.textbuffer[self.pane_working]
+            busy_tags = (self._mirror_tags[self.pane_working], self._stage_tags[self.pane_working])
+            cr.save()
+            cr.set_operator(cairo.OPERATOR_MULTIPLY)
+            for s0, s1 in self._both_spans:
+                s, e = self._iter_at(buf, s0), self._iter_at(buf, s1)
+                if any(s.has_tag(t) for t in busy_tags):
+                    continue  # the active highlight of a transfer wins
+                for x, y, w, h in self._span_rects(tv, s, e):
+                    top = h // 2
+                    cr.set_source_rgb(*_rgb(WORD_YELLOW))
+                    cr.rectangle(x, y, w, top)
+                    cr.fill()
+                    cr.set_source_rgb(*_rgb(WORD_GREEN))
+                    cr.rectangle(x, y + top, w, h - top)
+                    cr.fill()
+            cr.restore()
+
         def _draw_active_border(self, tv, cr, pane: int) -> bool:
+            if pane == self.pane_working:
+                self._draw_both_halves(tv, cr)
             spans = self.active_border_spans(pane)
             if not spans:
                 return False

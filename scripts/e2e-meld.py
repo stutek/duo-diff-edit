@@ -654,6 +654,40 @@ def run_tests() -> int:
                     "restore-word: Ctrl+Shift+Alt+Left from Left changes nothing (never a PREFER)",
                 )
 
+                # 18d2. A Middle word that differs from both sides is drawn half yellow (top), half green (bottom)
+                import cairo
+                ctrl._refresh_word_colors_now()
+                pump(0.3)
+                check(
+                    b1.get_iter_at_line_offset(0, 5).has_tag(ctrl._both_tags[1])
+                    and not b1.get_iter_at_line_offset(0, 1).has_tag(ctrl._both_tags[1]),
+                    "both colours: word differing from Left and Right is marked, unchanged word is not",
+                )
+                tv1 = tab.textview[1]
+                alloc = tv1.get_allocation()
+                surf = cairo.ImageSurface(cairo.FORMAT_RGB24, max(1, alloc.width), max(1, alloc.height))
+                scr = cairo.Context(surf)
+                scr.set_source_rgb(1, 1, 1)
+                scr.paint()
+                tv1.draw(scr)
+                surf.flush()
+                (rx, ry, rw, rh), = ctrl._span_rects(
+                    tv1, b1.get_iter_at_line_offset(0, 4), b1.get_iter_at_line_offset(0, 8)
+                )
+                data, stride = surf.get_data(), surf.get_stride()
+
+                def px(x: int, y: int):
+                    o = y * stride + x * 4  # RGB24 is BGRX in memory on little-endian
+                    return (data[o + 2], data[o + 1], data[o])
+
+                top, bottom = px(rx + 1, ry + 1), px(rx + 1, ry + rh - 2)
+                check(
+                    top == (0xfe, 0xf0, 0x8a) and bottom == (0xbb, 0xf7, 0xd0),
+                    f"both colours: drawn yellow on top {top} and green below {bottom}",
+                )
+                darkest = min(sum(px(x, y)) for x in range(rx, rx + rw) for y in range(ry, ry + rh))
+                check(darkest < 3 * 80, f"both colours: glyphs stay dark over both halves (darkest RGB sum {darkest})")
+
                 # 18e. Shift+Alt+Down: Middle stops at yellow AND green changes, Left only at yellow, Right only at
                 # green; Alt+Down (Meld) from Middle visits every block; focus never leaves the pane
                 def focus(i: int) -> None:
