@@ -627,6 +627,33 @@ def run_tests() -> int:
                     "word colours: right after staging the green is gone",
                 )
 
+                # 18d. Ctrl+Shift+Alt+Left: staged word Right -> Middle when Middle differs from both sides;
+                # the agent's proposal on the Left stays untouched (no PREFER)
+                csa = int(Gdk.ModifierType.CONTROL_MASK | Gdk.ModifierType.SHIFT_MASK | Gdk.ModifierType.MOD1_MASK)
+                tab.textbuffer[0].set_text("one PROP two\n")
+                tab.textbuffer[1].set_text("one work two\n")
+                tab.textbuffer[2].set_text("one GIT two\n")
+                ctrl._persist_git_index()
+                pump(0.3)
+                tab.focus_pane = tab.textview[1]
+                b1.place_cursor(b1.get_iter_at_line_offset(0, 5))
+                handled = ctrl._on_duo_key_press(tab.textview[1], make_key_event(Gdk.KEY_Left, csa), 1)
+                check(
+                    handled and duo_meld._buffer_text(b1) == "one GIT two\n"
+                    and duo_meld._buffer_text(b0) == "one PROP two\n",
+                    f"restore-word: Ctrl+Shift+Alt+Left copies the staged word Right -> Middle, Left unchanged "
+                    f"({duo_meld._buffer_text(b0)!r}, {duo_meld._buffer_text(b1)!r})",
+                )
+                tab.textbuffer[1].set_text("one work two\n")
+                tab.focus_pane = tab.textview[0]
+                b0.place_cursor(b0.get_iter_at_line_offset(0, 5))
+                handled = ctrl._on_duo_key_press(tab.textview[0], make_key_event(Gdk.KEY_Left, csa), 0)
+                check(
+                    handled and duo_meld._buffer_text(b0) == "one PROP two\n"
+                    and duo_meld._buffer_text(b1) == "one work two\n",
+                    "restore-word: Ctrl+Shift+Alt+Left from Left changes nothing (never a PREFER)",
+                )
+
                 # 18e. Shift+Alt+Down: Middle stops at yellow AND green changes, Left only at yellow, Right only at
                 # green; Alt+Down (Meld) from Middle visits every block; focus never leaves the pane
                 def focus(i: int) -> None:

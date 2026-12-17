@@ -849,6 +849,13 @@ def build_classes():
                     self.doc.keymask = 0
                     self.stage_word(pane)
                     return True
+                # Ctrl+Shift+Alt+Left mirrors it: the staged word/fragment Right -> Middle. It must never
+                # fall through to Shift+Alt+Left, which writes Middle's word into the agent's proposal.
+                if (state & Gdk.ModifierType.CONTROL_MASK) and key in (Gdk.KEY_Left, Gdk.KEY_KP_Left):
+                    self.doc.keymask = 0
+                    if pane in (self.pane_working, self.pane_git):
+                        self.restore_word(pane)
+                    return True
                 if pane in (self.pane_proposal, self.pane_working, self.pane_git):
                     if key in (Gdk.KEY_Down, Gdk.KEY_KP_Down):
                         self.doc.keymask = 0
@@ -1539,6 +1546,48 @@ def build_classes():
             # Only advance when we were walking Working <-> Git (no active Proposal <-> Working selection)
             if not self._word_changes():
                 self.step_word(active_pane, 1, only="stage")
+            return True
+
+        @_recolor_after
+        def restore_word(self, active_pane: Optional[int] = None) -> bool:
+            """Copy the staged word/fragment at cursor/selection from the git index (Right) into Working."""
+            if self.pane_git is None:
+                return False
+            changes = self._stage_word_changes()  # side "a" = Working, side "b" = git index
+            if not changes:
+                return False
+            if active_pane not in (self.pane_working, self.pane_git):
+                active_pane = self.pane_working
+            side = "a" if active_pane == self.pane_working else "b"
+            sel_start, sel_end = self._selection_range(active_pane)
+            has_sel = sel_start != sel_end
+            if has_sel:
+                hits = [
+                    ch for ch in changes
+                    if (ch[side][0] < sel_end and ch[side][1] > sel_start)
+                    or (ch[side][0] == ch[side][1] and sel_start <= ch[side][0] <= sel_end)
+                ]
+            else:
+                hits = [ch for ch in changes if ch[side][0] <= sel_start <= ch[side][1]]
+            if not hits:
+                return False
+            sbuf = self.doc.textbuffer[self.pane_git]
+            dbuf = self.doc.textbuffer[self.pane_working]
+            dbuf.begin_user_action()
+            h = hits[0]
+            if has_sel and active_pane == self.pane_git and len(hits) == 1 and (
+                h["b"][0] <= sel_start and sel_end <= h["b"][1]
+            ) and (sel_start > h["b"][0] or sel_end < h["b"][1]):
+                # A strictly smaller fragment highlighted in Right: copy only that.
+                s_text = sbuf.get_text(self._iter_at(sbuf, sel_start), self._iter_at(sbuf, sel_end), True)
+                self._apply_word_edit(sbuf, dbuf, sel_start, h["a"][0], h["a"][1], s_text)
+            else:
+                for h in reversed(hits):
+                    s_text = sbuf.get_text(self._iter_at(sbuf, h["b"][0]), self._iter_at(sbuf, h["b"][1]), True)
+                    self._apply_word_edit(sbuf, dbuf, h["b"][0], h["a"][0], h["a"][1], s_text)
+            dbuf.end_user_action()
+            self._clear_pending_stage()
+            self._clear_stage_tags()
             return True
 
         @_recolor_after

@@ -40,6 +40,7 @@ Files outside a git repository open cleanly in 2-pane mode (`Proposal | Working`
 | Step to next / previous changed word       | —                               | `Shift+Alt+↓` / `Shift+Alt+↑` |
 | Copy changed word (or highlighted fragment)| —                               | `Shift+Alt+→` / `Shift+Alt+←` |
 | Stage word/fragment (Middle → Right)       | —                               | `Ctrl+Shift+Alt+→` (or `Shift+Alt+→` when no Left diff) |
+| Restore staged word/fragment (Right → Middle) | —                            | `Ctrl+Shift+Alt+←` (from Middle or Right) |
 | Stage all agreed lines                     | `✓ Stage` in header             | `Ctrl+Shift+G`           |
 | Toggle Markdown Preview window             | `👁 Preview` in header          | `Ctrl+Shift+V`           |
 | Jump to owning agent session               | `↗ <label>` in header           | `Ctrl+Shift+A`           |
