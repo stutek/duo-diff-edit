@@ -450,6 +450,33 @@ def run_tests() -> int:
                     check(abs(wctrl.preview_win.webview.get_zoom_level() - 1.1) < 0.02, f"preview: zoom increased to 1.1 ({wctrl.preview_win.webview.get_zoom_level():.2f})")
                     check(wctrl.preview_win._on_key_press(None, make_key_event(Gdk.KEY_0, Gdk.ModifierType.CONTROL_MASK)) is True, "preview: Ctrl+0 handled")
                     check(abs(wctrl.preview_win.webview.get_zoom_level() - 1.0) < 0.02, "preview: zoom reset to 1.0")
+                    # Links: tooltip shows the address, an in-page link scrolls, an outside link opens outside
+                    pw = wctrl.preview_win
+                    link_md = "[ext](https://example.com/x) [int](#cilj)\n\n" + "".join(f"vrstica {i}\n\n" for i in range(200)) + '<p id="cilj">cilj</p>\n'
+                    pw.update(str(doc_path), link_md)
+                    pump(0.6)
+                    opened = []
+                    real_show = Gtk.show_uri_on_window
+                    Gtk.show_uri_on_window = lambda win, uri, ts: opened.append(uri)
+                    try:
+                        pw._run_js("window.scrollTo(0,0); document.querySelector('a[href=\"#cilj\"]').click(); document.title = 'y' + Math.round(window.scrollY);")
+                        check(wait_until(lambda: (pw.webview.get_title() or "").startswith("y") and pw.webview.get_title() != "y0"), f"preview: in-page link scrolls ({pw.webview.get_title()})")
+                        pw._run_js("document.querySelector('a[href^=\"https\"]').click();")
+                        check(wait_until(lambda: opened == ["https://example.com/x"]), f"preview: outside link opens outside ({opened})")
+                    finally:
+                        Gtk.show_uri_on_window = real_show
+
+                    class _Hit:
+                        def __init__(self, uri): self.uri = uri
+                        def context_is_link(self): return self.uri is not None
+                        def get_link_uri(self): return self.uri
+                    pw._on_mouse_target(pw.webview, _Hit("https://example.com/x"), 0)
+                    check(pw.webview.get_tooltip_text() == "https://example.com/x", "preview: hovering a link shows its address")
+                    pw._on_mouse_target(pw.webview, _Hit(None), 0)
+                    check(pw.webview.get_tooltip_text() is None, "preview: leaving the link hides the tooltip")
+                    pw.update(str(doc_path), doc_path.read_text(encoding="utf-8"))
+                    pump(0.3)
+
                     # Closing/hiding preview keeps main app alive and toggles button off
                     wctrl.preview_win.hide()
                     pump(0.1)

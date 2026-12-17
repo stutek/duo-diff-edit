@@ -12,6 +12,7 @@ import math
 import os
 import pathlib
 import re
+import sys
 from typing import Callable, List, Optional, Tuple
 
 _FRONTMATTER_RE = re.compile(r"\A---\r?\n.*?\r?\n---(?:\r?\n|\Z)", re.DOTALL)
@@ -309,6 +310,20 @@ _PREVIEW_JS = """
     if (root) root.innerHTML = html;
   };
 
+  // A link inside the page (#id) scrolls the preview; every other link goes to Python,
+  // which opens it outside (decide-policy). The id may sit on an anchor or on a block.
+  document.addEventListener('click', function(ev) {
+    const a = ev.target.closest && ev.target.closest('a[href]');
+    if (!a) return;
+    const href = a.getAttribute('href') || '';
+    if (!href.startsWith('#')) return;
+    ev.preventDefault();
+    let id = href.slice(1);
+    try { id = decodeURIComponent(id); } catch (e) {}
+    const el = document.getElementById(id) || document.getElementsByName(id)[0];
+    if (el) el.scrollIntoView({ block: 'start' });
+  }, true);
+
   window.__duoScrollToLine = function(targetLine) {
     const list = markers();
     if (!list.length) return;
@@ -441,6 +456,7 @@ def create_preview_window(
             self.webview.set_settings(settings)
             self.webview.connect("load-changed", self._on_load_changed)
             self.webview.connect("decide-policy", self._on_decide_policy)
+            self.webview.connect("mouse-target-changed", self._on_mouse_target)
             self.webview.connect("scroll-event", self._on_scroll_event)
 
             self.window.add(self.webview)
@@ -497,6 +513,13 @@ def create_preview_window(
                 self.on_visibility_changed(False)
             return True  # keep alive for fast re-open
 
+        def _on_mouse_target(self, webview, hit, _modifiers) -> None:
+            """Show the link's address in a tooltip while the pointer is over a link."""
+            uri = hit.get_link_uri() if hit.context_is_link() else None
+            if uri and self._base_uri and uri.startswith(self._base_uri + "#"):
+                uri = uri[len(self._base_uri):]  # an in-page link shows as #id
+            webview.set_tooltip_text(uri or None)
+
         def _on_decide_policy(self, _webview, decision, decision_type) -> bool:
             if decision_type != WebKit2.PolicyDecisionType.NAVIGATION_ACTION:
                 return False
@@ -504,11 +527,21 @@ def create_preview_window(
             if action.get_navigation_type() != WebKit2.NavigationType.LINK_CLICKED:
                 return False
             uri = action.get_request().get_uri() or ""
-            if uri.startswith(("http://", "https://")):
+            page = (self._base_uri or "") + "#"
+            if uri.startswith(page) or not uri:
+                return False  # a link inside the page: the page's own script scrolls to it
+            if uri.startswith(("http://", "https://", "mailto:", "file:")):
+                # Open through the preview window with the click's timestamp: on Wayland the
+                # browser then gets an activation token and comes to the front, instead of
+                # opening the tab behind the preview.
                 try:
-                    Gio.AppInfo.launch_default_for_uri(uri, None)
-                except GLib.Error:
-                    pass
+                    Gtk.show_uri_on_window(self.window, uri, Gtk.get_current_event_time())
+                except GLib.Error as e:
+                    print(f"duo-preview: cannot open {uri}: {e.message}", file=sys.stderr, flush=True)
+                    try:
+                        Gio.AppInfo.launch_default_for_uri(uri, None)
+                    except GLib.Error as e2:
+                        print(f"duo-preview: fallback failed: {e2.message}", file=sys.stderr, flush=True)
                 decision.ignore()
                 return True
             return False
