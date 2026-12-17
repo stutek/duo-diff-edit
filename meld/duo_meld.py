@@ -108,6 +108,27 @@ def bootstrap_meld() -> None:
     _BOOTSTRAPPED = True
 
 
+def _recolor_after(method):
+    """Recompute word colours right after a transfer, before the next frame, so no stale colour flashes.
+
+    Typing keeps the 250 ms debounce (a recompute costs ~20 ms per pane pair on a 150-line report);
+    nested transfers (Alt+Right -> replace_chunk) recompute once, at the outermost call.
+    """
+    import functools
+
+    @functools.wraps(method)
+    def wrapper(self, *args, **kwargs):
+        self._transfer_depth += 1
+        try:
+            return method(self, *args, **kwargs)
+        finally:
+            self._transfer_depth -= 1
+            if self._transfer_depth == 0:
+                self._refresh_word_colors_now()
+
+    return wrapper
+
+
 def _buffer_text(buf: Gtk.TextBuffer) -> str:
     text = buf.get_text(buf.get_start_iter(), buf.get_end_iter(), True)
     if hasattr(buf, "get_implicit_trailing_newline") and buf.get_implicit_trailing_newline():
@@ -311,6 +332,14 @@ def build_classes():
             self._timers: List[int] = []
             self._mirror_tags: List[Gtk.TextTag] = []
             self._stage_tags: List[Gtk.TextTag] = []
+            # Permanent word colours: pale yellow = Proposal <-> Working, pale green = Working <-> Git index
+            self._perm_prop_tags: List[Gtk.TextTag] = []
+            self._perm_stage_tags: List[Gtk.TextTag] = []
+            self._word_cache: List[dict] = []
+            self._stage_cache: List[dict] = []
+            self._word_colors_timer: Optional[int] = None
+            self._transfer_depth = 0
+            self._cursor_active: Dict[int, List[Tuple[Tuple[int, int], Tuple[int, int]]]] = {}
             self._pad_tags: List[Gtk.TextTag] = []
             self._pad_timers: Dict[int, int] = {}
             self._is_markdown = self.user_file.lower().endswith((".md", ".markdown"))
@@ -346,6 +375,13 @@ def build_classes():
                 tv = doc.textview[i]
                 buf = doc.textbuffer[i]
                 self._apply_language(buf)
+                # Created before the active tags so those (and yellow over green) take priority
+                self._perm_stage_tags.append(
+                    buf.create_tag("duo-word-staged", background="#bbf7d0", foreground="#052e16")
+                )
+                self._perm_prop_tags.append(
+                    buf.create_tag("duo-word-proposed", background="#fef08a", foreground="#111827")
+                )
                 tag = buf.create_tag(
                     "duo-word-mirror",
                     background="#fde047",
@@ -369,6 +405,10 @@ def build_classes():
                 if self._is_markdown:
                     buf.connect("changed", self._schedule_pad_collapse, i)
                 tv.connect("key-press-event", self._on_duo_key_press, i)
+                buf.connect("changed", self._schedule_word_colors)
+                buf.connect("mark-set", self._on_mark_set)
+                tv.connect_after("draw", self._draw_active_border, i)
+                tv.connect_after("focus-in-event", lambda *_a: self._update_cursor_active())
                 if i in (self.pane_proposal, self.pane_git):
                     tv.connect("paste-clipboard", self._on_guarded_clipboard, i)
                     tv.connect("cut-clipboard", self._on_guarded_clipboard, i)
@@ -446,6 +486,147 @@ def build_classes():
                 if ctx.find_source_by_id(tid) is not None:
                     GLib.source_remove(tid)
             self._timers.clear()
+            if self._word_colors_timer is not None and ctx.find_source_by_id(self._word_colors_timer) is not None:
+                GLib.source_remove(self._word_colors_timer)
+            self._word_colors_timer = None
+
+        # --- Permanent word colours and the active-change border ---------------
+
+        def _schedule_word_colors(self, *_args) -> None:
+            if self._word_colors_timer is None:
+                self._word_colors_timer = GLib.timeout_add(250, self._refresh_word_colors)
+
+        def _refresh_word_colors_now(self) -> None:
+            if self._word_colors_timer is not None:
+                ctx = GLib.MainContext.default()
+                if ctx.find_source_by_id(self._word_colors_timer) is not None:
+                    GLib.source_remove(self._word_colors_timer)
+            self._refresh_word_colors()
+
+        def _refresh_word_colors(self) -> bool:
+            """Colour every word change: pale yellow Proposal <-> Working, pale green Working <-> Git index."""
+            self._word_colors_timer = None
+            doc = self.doc
+            for i in range(doc.num_panes):
+                buf = doc.textbuffer[i]
+                s, e = buf.get_bounds()
+                buf.remove_tag(self._perm_prop_tags[i], s, e)
+                buf.remove_tag(self._perm_stage_tags[i], s, e)
+            self._word_cache = self._word_changes()
+            for ch in self._word_cache:
+                self._apply_span_tag(self.pane_proposal, self._perm_prop_tags, ch["a"])
+                self._apply_span_tag(self.pane_working, self._perm_prop_tags, ch["b"])
+            self._stage_cache = self._stage_word_changes()
+            for ch in self._stage_cache:
+                self._apply_span_tag(self.pane_working, self._perm_stage_tags, ch["a"])
+                self._apply_span_tag(self.pane_git, self._perm_stage_tags, ch["b"])
+            self._update_cursor_active()
+            for i in range(doc.num_panes):
+                doc.textview[i].queue_draw()
+            return False
+
+        def _apply_span_tag(self, pane: Optional[int], tags: List[Gtk.TextTag], span) -> None:
+            if pane is None or span[0] == span[1]:
+                return
+            buf = self.doc.textbuffer[pane]
+            buf.apply_tag(tags[pane], self._iter_at(buf, span[0]), self._iter_at(buf, span[1]))
+
+        def _on_mark_set(self, buf, _it, mark) -> None:
+            if mark is buf.get_insert():
+                self._update_cursor_active()
+
+        def _update_cursor_active(self) -> None:
+            """The change at the cursor of the focused pane: what the next Shift+Alt+Right would take."""
+            doc = self.doc
+            pane = next((i for i in range(doc.num_panes) if doc.focus_pane is doc.textview[i]), self.pane_working)
+            cur = self._cursor_pos(pane)
+            active: Dict[int, List[Tuple[Tuple[int, int], Tuple[int, int]]]] = {}
+            if pane in (self.pane_proposal, self.pane_working):
+                side = "a" if pane == self.pane_proposal else "b"
+                hit = next((ch for ch in self._word_cache if ch[side][0] <= cur <= ch[side][1]), None)
+                if hit is not None:
+                    active = {self.pane_proposal: [hit["a"]], self.pane_working: [hit["b"]]}
+            if not active and self.pane_git is not None and pane in (self.pane_working, self.pane_git):
+                side = "a" if pane == self.pane_working else "b"
+                hit = next((ch for ch in self._stage_cache if ch[side][0] <= cur <= ch[side][1]), None)
+                if hit is not None:
+                    active = {self.pane_working: [hit["a"]], self.pane_git: [hit["b"]]}
+            if active != self._cursor_active:
+                self._cursor_active = active
+                for i in range(doc.num_panes):
+                    doc.textview[i].queue_draw()
+
+        def _tag_ranges(self, buf, tag) -> List[Tuple[Gtk.TextIter, Gtk.TextIter]]:
+            ranges = []
+            it = buf.get_start_iter()
+            if not it.has_tag(tag) and not it.forward_to_tag_toggle(tag):
+                return ranges
+            while True:
+                start = it.copy()
+                if not it.forward_to_tag_toggle(tag):
+                    it = buf.get_end_iter()
+                ranges.append((start, it.copy()))
+                if not it.forward_to_tag_toggle(tag):
+                    return ranges
+
+        def active_border_spans(self, pane: int) -> List[Tuple[Gtk.TextIter, Gtk.TextIter]]:
+            """Spans framed as the active change: the stepped/accepted marks, else the change at the cursor."""
+            buf = self.doc.textbuffer[pane]
+            spans = self._tag_ranges(buf, self._mirror_tags[pane]) + self._tag_ranges(buf, self._stage_tags[pane])
+            if not spans and pane == self._focus_pane_index() and buf.get_has_selection():
+                spans = [tuple(buf.get_selection_bounds())]
+            if spans:
+                return spans
+            return [(self._iter_at(buf, s), self._iter_at(buf, e)) for s, e in self._cursor_active.get(pane, [])]
+
+        def _focus_pane_index(self) -> Optional[int]:
+            doc = self.doc
+            return next((i for i in range(doc.num_panes) if doc.focus_pane is doc.textview[i]), None)
+
+        def _draw_active_border(self, tv, cr, pane: int) -> bool:
+            spans = self.active_border_spans(pane)
+            if not spans:
+                return False
+            rects = []
+            for s, e in spans:
+                rects.extend(self._span_rects(tv, s, e))
+            if not rects:
+                return False
+            cr.save()
+            cr.set_source_rgb(0.07, 0.09, 0.15)
+            cr.set_line_width(2.0)
+            for x, y, w, h in rects:
+                cr.rectangle(x - 1, y, w + 2, h)
+            cr.stroke()
+            cr.restore()
+            return False
+
+        def _span_rects(self, tv, s: Gtk.TextIter, e: Gtk.TextIter) -> List[Tuple[int, int, int, int]]:
+            """Widget-space rectangles of [s, e), one per display line; a zero-width span is a thin bar."""
+            win = Gtk.TextWindowType.WIDGET
+            if s.equal(e):
+                r = tv.get_iter_location(s)
+                x, y = tv.buffer_to_window_coords(win, r.x, r.y)
+                return [(x, y, 2, r.height)]
+            rects = []
+            it = s.copy()
+            for _ in range(10000):
+                if it.compare(e) >= 0:
+                    break
+                seg = it.copy()
+                if not tv.forward_display_line_end(seg) or seg.compare(e) > 0:
+                    seg = e.copy()
+                r1 = tv.get_iter_location(it)
+                r2 = tv.get_iter_location(seg)
+                if not seg.equal(it):
+                    x1, y1 = tv.buffer_to_window_coords(win, r1.x, r1.y)
+                    x2, _y2 = tv.buffer_to_window_coords(win, r2.x, r2.y)
+                    rects.append((x1, y1, max(2, x2 - x1), r1.height))
+                nxt = seg.copy()
+                if not tv.forward_display_line(nxt) or nxt.compare(it) <= 0:
+                    break
+                it = nxt
+            return rects
 
         def _schedule_pad_collapse(self, _buf, pane: int) -> None:
             if not self._is_markdown:
@@ -906,6 +1087,7 @@ def build_classes():
                 if self._persist_git_index():
                     protocol.emit_event(f"STAGE {first}-{last}", self.user_file)
 
+        @_recolor_after
         def replace_chunk(self, src, dst, chunk):
             if chunk is None:
                 return
@@ -914,6 +1096,7 @@ def build_classes():
             self._orig_replace_chunk(src, dst, chunk)
             self._after_chunk_op(src, dst, chunk)
 
+        @_recolor_after
         def copy_chunk(self, src, dst, chunk, copy_up):
             if chunk is None:
                 return
@@ -922,6 +1105,7 @@ def build_classes():
             self._orig_copy_chunk(src, dst, chunk, copy_up)
             self._after_chunk_op(src, dst, chunk)
 
+        @_recolor_after
         def delete_chunk(self, src, chunk):
             if chunk is None:
                 return
@@ -1000,12 +1184,14 @@ def build_classes():
             for i in range(self.doc.num_panes):
                 buf = self.doc.textbuffer[i]
                 buf.remove_tag(self._stage_tags[i], buf.get_start_iter(), buf.get_end_iter())
+                self.doc.textview[i].queue_draw()
 
         def _clear_word_mirror(self) -> None:
             for i in range(self.doc.num_panes):
                 buf = self.doc.textbuffer[i]
                 buf.remove_tag(self._mirror_tags[i], buf.get_start_iter(), buf.get_end_iter())
                 buf.remove_tag(self._stage_tags[i], buf.get_start_iter(), buf.get_end_iter())
+                self.doc.textview[i].queue_draw()
             self.mirrored = None
 
         def _clear_pending_stage(self) -> None:
@@ -1228,6 +1414,7 @@ def build_classes():
             }
             return chosen
 
+        @_recolor_after
         def stage_word(
             self,
             active_pane: Optional[int] = None,
@@ -1325,6 +1512,7 @@ def build_classes():
                 self.step_word(active_pane, 1)
             return True
 
+        @_recolor_after
         def copy_word(self, src_pane: int, dst_pane: int, active_pane: Optional[int] = None) -> bool:
             if dst_pane == self.pane_proposal and self._busy:
                 return False

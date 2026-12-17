@@ -533,6 +533,51 @@ def run_tests() -> int:
                         f"empty line ({mode}): inserted empty line copied Left -> Middle",
                     )
 
+                # 18c. Permanent word colours (pale yellow Proposal <-> Working) and the active-change border
+                tab.textbuffer[0].set_text("alpha beta gamma\n")
+                tab.textbuffer[1].set_text("alpha BETA gamma\n")
+                tab.refresh_comparison()
+                ctrl._clear_word_mirror()
+                pump(0.5)
+                b0, b1 = tab.textbuffer[0], tab.textbuffer[1]
+                check(
+                    b0.get_iter_at_line_offset(0, 7).has_tag(ctrl._perm_prop_tags[0])
+                    and b1.get_iter_at_line_offset(0, 7).has_tag(ctrl._perm_prop_tags[1])
+                    and not b1.get_iter_at_line_offset(0, 1).has_tag(ctrl._perm_prop_tags[1]),
+                    "word colours: changed word pale yellow on Left and Middle, unchanged word plain",
+                )
+                tab.textview[1].grab_focus()
+                pump(0.1)
+                b1.place_cursor(b1.get_iter_at_line_offset(0, 8))
+                pump(0.1)
+                spans = [(s.get_offset(), e.get_offset()) for s, e in ctrl.active_border_spans(1)]
+                left_spans = [(s.get_offset(), e.get_offset()) for s, e in ctrl.active_border_spans(0)]
+                check(spans == [(6, 10)] and left_spans == [(6, 10)], f"word colours: change at cursor framed on both sides ({spans}, {left_spans})")
+
+                # 18d. After a transfer the colours are recomputed at once (same main-loop turn, no stale flash)
+                tab.textbuffer[2].set_text("alpha BETA gamma\n")
+                ctrl._persist_git_index()
+                tab.refresh_comparison()
+                pump(0.5)
+                b1.place_cursor(b1.get_iter_at_line_offset(0, 8))
+                check(ctrl.copy_word(0, 1, active_pane=1), "word colours: Shift+Alt+Right accepted 'beta'")
+                b2 = tab.textbuffer[2]
+                # No pump(): the check runs before GTK could draw a frame
+                check(
+                    not b0.get_iter_at_line_offset(0, 7).has_tag(ctrl._perm_prop_tags[0])
+                    and not b1.get_iter_at_line_offset(0, 7).has_tag(ctrl._perm_prop_tags[1])
+                    and b1.get_iter_at_line_offset(0, 7).has_tag(ctrl._perm_stage_tags[1])
+                    and b2.get_iter_at_line_offset(0, 7).has_tag(ctrl._perm_stage_tags[2])
+                    and ctrl._word_colors_timer is None,
+                    "word colours: right after the transfer yellow is gone and the word is pale green on Middle and Right",
+                )
+                check(ctrl.stage_word(1), "word colours: Ctrl+Shift+Alt+Right staged 'beta'")
+                check(
+                    not b1.get_iter_at_line_offset(0, 7).has_tag(ctrl._perm_stage_tags[1])
+                    and not b2.get_iter_at_line_offset(0, 7).has_tag(ctrl._perm_stage_tags[2]),
+                    "word colours: right after staging the green is gone",
+                )
+
                 # 19. Unsaved Working-pane recovery across SIGTERM/restart
                 rec_doc = repo / "recover.md"
                 rec_doc.write_text("# Disk baseline\n", encoding="utf-8")
