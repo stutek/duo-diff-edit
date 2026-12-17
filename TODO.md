@@ -19,4 +19,5 @@ tags: [todo, bugs]
 
 ## Open
 
+- **Empty lines not copied by keyboard shortcuts (2026-12-17 10:00:13.180):** user report: »ne prenaša praznih vrstic z tipkovničnimi bljižnicami, s kliki deluje«. Case: proposal inserts one empty line (between `**Na kratko:**` paragraph and the next line) plus a changed line; gutter click copies the block with the empty line, `Alt+→` / `Shift+Alt+→` do not. Next step: reproduce on a two-line chunk where one side is an empty line, compare the chunk range the shortcut handler uses with the gutter handler (likely word/line selection skips zero-length lines).
 - **Claude Code pre-write hook:** optional hook refusing `Edit`/`Write` to a user file while an active proposal exists in `$XDG_RUNTIME_DIR/duo-diff-edit-proposals/` (prevents agents without the skill loaded from overwriting user files).
