@@ -463,6 +463,11 @@ def build_classes():
             doc.connect_after("map", _apply_view_defaults)
             GLib.idle_add(_apply_view_defaults)
 
+            # Meld computes the line diff in the background; when a silent reload swapped the
+            # proposal, nothing redrew the panes once it finished, so the colours stayed stale
+            # until the user scrolled. Redraw (and recolour words) after every finished diff.
+            doc.linediffer.connect_after("diffs-changed", self._on_diffs_changed)
+
             self._timers.append(GLib.timeout_add(400, self._poll_proposal))
             self._timers.append(GLib.timeout_add(300, self._poll_busy))
             self._timers.append(GLib.timeout_add(600, self._poll_session))
@@ -491,6 +496,20 @@ def build_classes():
             self._word_colors_timer = None
 
         # --- Permanent word colours and the active-change border ---------------
+
+        def _on_diffs_changed(self, *_args) -> None:
+            def redraw() -> bool:
+                doc = self.doc
+                for i in range(doc.num_panes):
+                    doc.textview[i].queue_draw()
+                for lm in getattr(doc, "linkmap", ())[: max(0, doc.num_panes - 1)]:
+                    lm.queue_draw()
+                for gutter in getattr(doc, "actiongutter", ()) or ():
+                    gutter.queue_draw()
+                return False
+
+            GLib.idle_add(redraw)
+            self._schedule_word_colors()
 
         def _schedule_word_colors(self, *_args) -> None:
             if self._word_colors_timer is None:
