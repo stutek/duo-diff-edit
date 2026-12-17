@@ -181,6 +181,19 @@ def _inject_balanced_colgroups(tokens) -> list:
     return out
 
 
+_LEADING_ANCHOR = re.compile(r'<p((?: data-line="\d+")?)><a id="([^"<>]*)"></a>')
+
+
+def _hoist_leading_anchors(html: str) -> str:
+    """Move an empty anchor that opens a paragraph (`1. <a id="x"></a>Text`) onto the paragraph.
+
+    WebKitGTK draws the list number beside the next line with content, not beside a
+    paragraph that starts with an empty inline element; the id on the paragraph keeps
+    `#x` links working.
+    """
+    return _LEADING_ANCHOR.sub(r'<p\1 id="\2">', html)
+
+
 def render_markdown_body(md_text: str) -> str:
     """Render Markdown to HTML fragment with `data-line="<0-based source line>"` on blocks."""
     body_md, offset = strip_frontmatter(md_text)
@@ -193,7 +206,7 @@ def render_markdown_body(md_text: str) -> str:
             if tok.map and tok.type in _BLOCK_MAP_TYPES:
                 tok.attrSet("data-line", str(tok.map[0] + offset))
         tokens = _inject_balanced_colgroups(tokens)
-        return md.renderer.render(tokens, md.options, {})
+        return _hoist_leading_anchors(md.renderer.render(tokens, md.options, {}))
     except ImportError:
         try:
             import markdown as py_markdown

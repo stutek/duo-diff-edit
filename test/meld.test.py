@@ -230,6 +230,11 @@ class ProtocolTest(unittest.TestCase):
             "| 1 | Brief | Detailed explanation with a [vir](https://example.com/very/long/url/that/must/not/skew/column/widths/at/all) |\n"
             "| 2 | Brief | Another detailed row describing trade-offs and risks |\n"
         )
+        # An empty anchor that opens a list paragraph moves onto the paragraph (WebKit list number)
+        anchor_html = md_preview.render_markdown_body('1. <a id="p1"></a>**Item.** Text\n\n   * sub\n')
+        self.assertIn('<p data-line="0" id="p1"><strong>Item.</strong>', anchor_html)
+        self.assertNotIn('<a id="p1"></a>', anchor_html)
+
         tbl_html = md_preview.render_markdown_body(tbl_md)
         self.assertIn("<colgroup>", tbl_html)
         widths = md_preview.compute_table_col_widths([
