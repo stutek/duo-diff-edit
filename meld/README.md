@@ -11,9 +11,9 @@ A thin Python wrapper over the system-installed **Meld** (`3.22+`, GTK3 + GtkSou
 
 ## Modules
 
-- `duo_meld.py`: `DuoApp`, `DuoWindowController`, `DuoDiffController` (3-pane layout, silent reload, BUSY freeze, word-by-word copy with table-padding rebalance, `DiffGrid` draw fix, narrow `4 px` / `13 px` dividers, `1 px` line-number padding, overlay scrollbars, agent session jump, desktop installer).
-- `preview.py`: in-process `WebKit2GTK 4.1` Markdown preview window with `markdown-it-py` `data-line` bidirectional scroll sync (auto-opens for `.md` files unless `--no-preview`).
-- `protocol.py`: pure-Python mailbox/proposal/events/BUSY/session I/O, git index staging, word diff, and Markdown table-padding adjustment.
+- `duo_meld.py`: `DuoApp`, `DuoWindowController`, `DuoDiffController` (3-pane layout, 2-way Proposal coloring, silent reload, BUSY freeze, VS Code-style clickable sticky Markdown headings, permanent yellow/green/half-split word colors with active-change border, word-by-word copy/staging/restore with table-padding rebalance and visual pad collapse, unsaved Working-pane crash recovery, `DiffGrid` draw fix, narrow `4 px` / `13 px` dividers, `1 px` line-number padding, overlay scrollbars, agent session jump, desktop installer).
+- `preview.py`: in-process `WebKit2GTK 4.1` Markdown preview window with `markdown-it-py` `data-line` bidirectional scroll sync, sqrt-weighted balanced table columns, `Ctrl+F` search bar with match count, zoom (`Ctrl+`/`-`/`0`, `Ctrl+scroll`), link tooltips, and Wayland-aware external links (auto-opens for `.md` files unless `--no-preview`).
+- `protocol.py`: pure-Python mailbox/proposal/events/BUSY/recovery/session I/O, git index staging, word diff (with Markdown link wrapper folding), Markdown heading hierarchy parser for sticky headers, and table-padding adjustment.
 
 ## CLI
 

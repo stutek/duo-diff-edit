@@ -9,7 +9,11 @@ tags: [meld, claude-code-plugin, diff, ai-pair-writing, markdown]
 
 Write a file together with an AI agent without the agent ever touching your file.
 
-Duo Diff Edit wraps the system-installed [Meld](https://meldmerge.org/) (Python 3, GTK3, GtkSourceView 4) into a **3-pane collaborative diff** with a separate taskbar icon, Markdown syntax highlighting, an in-process synced Markdown Preview window, word-by-word copy, and a one-click jump back to the owning agent session.
+Duo Diff Edit wraps the system-installed [Meld](https://meld.app/) (Python 3, GTK3, GtkSourceView 4) into a **3-pane collaborative diff** with a separate taskbar icon, Markdown syntax highlighting, VS Code-style sticky Markdown headings, an in-process synced Markdown Preview window with `Ctrl+F` search, word-by-word copy and staging, crash recovery, and a one-click jump back to the owning agent session.
+
+![Duo Diff Edit 3-pane Meld diff and synced Markdown Preview](docs/duo-diff-edit-showcase.png)
+
+*3-pane diff (Left: Agent proposal, Middle: your Working file, Right: Git staged index) with stacked sticky Markdown headings, yellow/green/half-split word diffs, active-change border (`10%`), and the synced in-process WebKit2 Preview window with `Ctrl+F` search.*
 
 ## 3-Pane Layout
 
@@ -25,27 +29,30 @@ Files outside a git repository open cleanly in 2-pane mode (`Proposal | Working`
 
 - **Separate taskbar icon:** runs with its own Wayland/X11 `application_id` (`io.github.stutek.DuoDiffEdit`) and custom SVG icon (`--install-desktop`).
 - **Markdown-ready defaults:** syntax highlighting, `WORD_CHAR` line wrapping, line numbers, synced scrolling across panes, overlay scrollbars, and compact `30 px` dividers (`4 px` link map + `2 × 13 px` action gutters with `12 px` arrows) and `1 px` line-number padding.
-- **Synced Markdown Preview window:** opens automatically for `.md` files (toggle with `👁 Preview` or `Ctrl+Shift+V`, disable auto-open with `--no-preview`) as a second `Gtk.Window` inside the same process using `WebKit2GTK 4.1` and `markdown-it-py` — zero HTTP server, live DOM updates, and bidirectional `data-line` lock scrolling.
-- **Word colours:** every word that differs between Proposal and Working is pale yellow, every word that differs between Working and the git index pale green; a Middle word that differs from both is half yellow (top) and half green (bottom); the change the next shortcut takes (stepped to, just accepted, or under the cursor) gets a dark border. A transfer recomputes the colours at once; typing does so after 250 ms.
+- **VS Code-style sticky Markdown headings:** pins the enclosing `#`–`####` heading hierarchy at the top of each pane (ignoring `#` inside fenced code blocks) with a drop shadow; click any sticky heading row to jump straight back to that section.
+- **Synced Markdown Preview window:** opens automatically for `.md` files (toggle with `👁 Preview` or `Ctrl+Shift+V`, disable auto-open with `--no-preview`) as a second `Gtk.Window` inside the same process using `WebKit2GTK 4.1` and `markdown-it-py` — zero HTTP server, live DOM updates, bidirectional `data-line` lock scrolling, balanced table column widths, **`Ctrl+F` search bar** with match counter (`Enter` / `Shift+Enter` / `F3` / `Ctrl+G`, `Esc`), zoom (`Ctrl+`/`-`/`0` or `Ctrl+scroll`), link hover tooltips, and in-page `#anchor` scrolling.
+- **Word colours:** every word that differs between Proposal and Working is pale yellow, every word that differs between Working and the git index pale green; a Middle word that differs from both is half yellow (top) and half green (bottom); the change the next shortcut takes (stepped to, just accepted, or under the cursor) gets a dark border. The Left (Proposal) pane highlights only 2-way Proposal ↔ Working diffs (never painting equal lines pink from a 3-way conflict), and Markdown link wrappers (`[label](url)` vs `label`) fold into a single change. A transfer recomputes the colours at once; typing does so after 250 ms.
 - **Stepping stays in its pane:** in Middle, `Shift+Alt+↓`/`↑` and `Alt+↓`/`↑` stop at both yellow and green changes; in Left only at yellow, in Right only at green. Neither stepping nor a transfer moves the keyboard focus to another pane.
 - **Block and word-by-word transfer:**
 
-| Action                                     | Mouse                           | Keys                     |
-| ------------------------------------------ | ------------------------------- | ------------------------ |
-| Accept proposal block (Left → Middle)      | `→` in left divider             | `Alt+→` (from Left or Middle) |
-| Prefer your block (Middle → Left)          | `←` in left divider             | `Alt+←` (from Left or Middle) |
-| Stage block into git index (Middle → Right)| `→` in right divider            | `Ctrl+Alt+→` (or `Alt+→` when Left == Middle) |
-| Insert block above / below                 | `Ctrl` + click divider arrow    | —                        |
-| Step to next / previous changed block      | `↑` / `↓` in header             | `Alt+↓` / `Alt+↑`        |
-| Step to next / previous changed word       | —                               | `Shift+Alt+↓` / `Shift+Alt+↑` |
-| Copy changed word (or highlighted fragment)| —                               | `Shift+Alt+→` / `Shift+Alt+←` |
-| Stage word/fragment (Middle → Right)       | —                               | `Ctrl+Shift+Alt+→` (or `Shift+Alt+→` when no Left diff) |
-| Restore staged word/fragment (Right → Middle) | —                            | `Ctrl+Shift+Alt+←` (from Middle or Right) |
-| Stage all agreed lines                     | `✓ Stage` in header             | `Ctrl+Shift+G`           |
-| Toggle Markdown Preview window             | `👁 Preview` in header          | `Ctrl+Shift+V`           |
-| Jump to owning agent session               | `↗ <label>` in header           | `Ctrl+Shift+A`           |
+| Action                                        | Mouse                        | Keys                                                    |
+| --------------------------------------------- | ---------------------------- | ------------------------------------------------------- |
+| Accept proposal block (Left → Middle)         | `→` in left divider          | `Alt+→` (from Left or Middle)                           |
+| Prefer your block (Middle → Left)             | `←` in left divider          | `Alt+←` (from Left or Middle)                           |
+| Stage block into git index (Middle → Right)   | `→` in right divider         | `Ctrl+Alt+→` (or `Alt+→` when Left == Middle)           |
+| Insert block above / below                    | `Ctrl` + click divider arrow | —                                                       |
+| Step to next / previous changed block         | `↑` / `↓` in header          | `Alt+↓` / `Alt+↑`                                       |
+| Step to next / previous changed word          | —                            | `Shift+Alt+↓` / `Shift+Alt+↑`                           |
+| Copy changed word (or highlighted fragment)   | —                            | `Shift+Alt+→` / `Shift+Alt+←`                           |
+| Stage word/fragment (Middle → Right)          | —                            | `Ctrl+Shift+Alt+→` (or `Shift+Alt+→` when no Left diff) |
+| Restore staged word/fragment (Right → Middle) | —                            | `Ctrl+Shift+Alt+←` (from Middle or Right)               |
+| Stage all agreed lines                        | `✓ Stage` in header          | `Ctrl+Shift+G`                                          |
+| Toggle Markdown Preview window                | `👁 Preview` in header       | `Ctrl+Shift+V`                                          |
+| Search / zoom inside Markdown Preview         | `Ctrl+scroll` (zoom)         | `Ctrl+F` (`Enter`/`Shift+Enter`/`F3`), `Ctrl+`/`-`/`0`  |
+| Jump to owning agent session                  | `↗ <label>` in header        | `Ctrl+Shift+A`                                          |
 
 - **Table-padding preservation & clean wrapping:** copying a word or selection inside a space-padded Markdown table cell rebalances trailing spaces before `|` atomically in the same Undo step, avoiding phantom whitespace conflicts. Excess table-alignment spaces before `|` are also visually collapsed (`size=1` Pango tag, `invisible=False`) so long padded table rows wrap naturally without orphan words while every space byte stays intact on disk, in diffs, and in git.
+- **Unsaved Working-pane crash recovery:** unsaved Working edits are persisted atomically to a private mode-`0600` recovery file (flushed on `SIGTERM`/`SIGINT`), restored into an unsaved buffer on reopen when strictly newer than disk, and removed automatically on manual `Ctrl+S`.
 - **BUSY freeze:** while an agent computes (`$D/duo-diff-edit-busy/<file>`), the Left pane locks, dims (a tooltip says why; no message bar, so neither pane's text moves), blocks transfers to and from it, emits `BUSY-ACK`, and thaws automatically when the agent finishes (stale signals older than 10 min are ignored).
 - **Agent session jump:** agents register their session in `$D/duo-diff-edit-sessions/<file>.json` so `↗ <label>` (`Ctrl+Shift+A`) raises the originating window (KDE Plasma 6 KWin via `qdbus6`, safe deep-link URIs, or X11 `wmctrl`).
 - **Claude Code plugin (`plugin/`):** teaches any shell-capable agent the protocol ([SKILL.md](plugin/skills/duo-diff-edit/SKILL.md)) and provides a band of **📖** buttons above the prompt that open files from the last answer directly in Duo Diff Edit.
@@ -94,10 +101,10 @@ Security boundaries and refused inputs: [SECURITY.md](SECURITY.md).
 
 ## Platforms
 
-| Platform                      | Status                                                                                                     |
-| ----------------------------- | ---------------------------------------------------------------------------------------------------------- |
-| Linux, KDE Plasma 6 (Wayland) | Used daily; passes full Xvfb end-to-end suite (88 checks) including WebKit2 Preview and KWin session jump. |
-| Linux, other desktops         | Works with system Meld 3.22+ (GTK3); X11 session jump falls back to `wmctrl`.                              |
+| Platform                      | Status                                                                                                                         |
+| ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| Linux, KDE Plasma 6 (Wayland) | Used daily; passes full Xvfb end-to-end suite (150+ checks) including WebKit2 Preview, sticky headings, and KWin session jump. |
+| Linux, other desktops         | Works with system Meld 3.22+ (GTK3); X11 session jump falls back to `wmctrl`.                                                  |
 
 ## Test from source
 
