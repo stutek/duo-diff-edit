@@ -13,7 +13,7 @@ Duo Diff Edit wraps the system-installed [Meld](https://meld.app/) (Python 3, GT
 
 ![Duo Diff Edit 3-pane Meld diff and synced Markdown Preview](docs/duo-diff-edit-showcase.png)
 
-*3-pane diff (Left: Agent proposal, Middle: your Working file, Right: Git staged index) with stacked sticky Markdown headings, yellow/green/half-split word diffs, active-change border (`10%`), and the synced in-process WebKit2 Preview window with `Ctrl+F` search.*
+*3-pane diff (Left: Agent proposal, Middle: your Working file, Right: Git staged index) with stacked sticky Markdown headings, yellow/green/half-split word diffs, active-change border (`10`), and the synced in-process WebKit2 Preview window with `Ctrl+F` search.*
 
 ## 3-Pane Layout
 
