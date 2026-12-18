@@ -666,6 +666,21 @@ def run_tests() -> int:
                     f"restore-word: Ctrl+Shift+Alt+Left copies the staged word Right -> Middle, Left unchanged "
                     f"({duo_meld._buffer_text(b0)!r}, {duo_meld._buffer_text(b1)!r})",
                 )
+                check(
+                    protocol.events_file().read_text(encoding="utf-8").rstrip("\n").split("\n")[-1].split(" ")[1:3]
+                    == ["RESTORE", "1-1"],
+                    "restore-word: RESTORE 1-1 event emitted so the agent reviews the rejection",
+                )
+                tab.textbuffer[1].set_text("one work two\n")
+                check(wait_until(lambda: len(list(tab.linediffer.pair_changes(2, 1))) >= 1), "restore-block: diff Right vs Middle computed")
+                tab.replace_chunk(2, 1, list(tab.linediffer.pair_changes(2, 1))[0])
+                pump(0.2)
+                check(
+                    duo_meld._buffer_text(b1) == "one GIT two\n"
+                    and protocol.events_file().read_text(encoding="utf-8").rstrip("\n").split("\n")[-1].split(" ")[1:3]
+                    == ["RESTORE", "1-1"],
+                    "restore-block: Right -> Middle block copy emits RESTORE 1-1",
+                )
                 tab.textbuffer[1].set_text("one work two\n")
                 tab.focus_pane = tab.textview[0]
                 b0.place_cursor(b0.get_iter_at_line_offset(0, 5))

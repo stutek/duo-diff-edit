@@ -93,7 +93,7 @@ All inter-process files live under `<dir>`, where `<dir>` is `$XDG_RUNTIME_DIR` 
 
 - **Mailbox (`<dir>/duo-diff-edit/`):** write a regular file with one newline-terminated request per line: `pair <absolute path>`, optionally followed by `session {"app":...,"label":...,"window_title":...,"resource_class":...}` (or standalone `session <absolute path> <json>`) so Duo Diff Edit registers the owning agent session itself without needing separate write permissions to `duo-diff-edit-sessions/` (requests older than 60 s are dropped).
 - **Proposals (`<dir>/duo-diff-edit-proposals/<absolute path>`):** private copy (mode `0600`). Agents write atomically (`cp` + `mv`); the Left pane reloads silently without moving the Middle pane's cursor or scroll position.
-- **Events (`<dir>/duo-diff-edit-events/saves`):** appends `<ISO time> <EVENT> <your file>` for `SAVE manual right|left`, `ACCEPT <first>-<last>`, `PREFER <first>-<last>`, `STAGE <first>-<last>`, and `BUSY-ACK`.
+- **Events (`<dir>/duo-diff-edit-events/saves`):** appends `<ISO time> <EVENT> <your file>` for `SAVE manual right|left`, `ACCEPT <first>-<last>`, `PREFER <first>-<last>`, `RESTORE <first>-<last>` (staged text copied back into Working), `STAGE <first>-<last>`, and `BUSY-ACK`.
 - **Busy (`<dir>/duo-diff-edit-busy/<absolute path>`):** created before computing and deleted after writing the proposal.
 - **Sessions (`<dir>/duo-diff-edit-sessions/<absolute path>.json`):** optional JSON metadata (`label`, `app`, `window_title`, `resource_class`, `pid`, `url`) powering the `↗ <label>` header button.
 

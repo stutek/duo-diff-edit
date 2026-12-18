@@ -9,7 +9,7 @@ forking Meld's source tree:
     Right = git staged index (equals HEAD before staging); 2-pane outside git
   - Markdown (and any other) syntax highlighting applied to all panes
   - Mailbox watcher (`$XDG_RUNTIME_DIR/duo-diff-edit/`), silent left reload,
-    BUSY freeze + BUSY-ACK, events log (`SAVE manual`, `ACCEPT`, `PREFER`, `STAGE`),
+    BUSY freeze + BUSY-ACK, events log (`SAVE manual`, `ACCEPT`, `PREFER`, `RESTORE`, `STAGE`),
     word-by-word navigation/copy (`Shift+Alt+arrows`), and one-click jump back to
     the owning agent session (`↗ <label>`, `Ctrl+Shift+A`).
 
@@ -1474,6 +1474,8 @@ def build_classes():
                 protocol.emit_event(f"PREFER {first}-{last}", self.user_file)
             elif src == self.pane_proposal and dst == self.pane_working:
                 protocol.emit_event(f"ACCEPT {first}-{last}", self.user_file)
+            elif src == self.pane_git and dst == self.pane_working:
+                protocol.emit_event(f"RESTORE {first}-{last}", self.user_file)
             elif dst == self.pane_git:
                 if self._persist_git_index():
                     protocol.emit_event(f"STAGE {first}-{last}", self.user_file)
@@ -1935,6 +1937,8 @@ def build_classes():
                 return False
             sbuf = self.doc.textbuffer[self.pane_git]
             dbuf = self.doc.textbuffer[self.pane_working]
+            first_line = self._iter_at(dbuf, hits[0]["a"][0]).get_line() + 1
+            last_line = max(first_line, self._iter_at(dbuf, hits[-1]["a"][1]).get_line() + 1)
             dbuf.begin_user_action()
             h = hits[0]
             if has_sel and active_pane == self.pane_git and len(hits) == 1 and (
@@ -1950,6 +1954,7 @@ def build_classes():
             dbuf.end_user_action()
             self._clear_pending_stage()
             self._clear_stage_tags()
+            protocol.emit_event(f"RESTORE {first_line}-{last_line}", self.user_file)
             return True
 
         @_recolor_after
