@@ -24,19 +24,12 @@ Never use a shared temp directory (`/tmp`) for either: another user could read t
    ```bash
    mkdir -p "$D/duo-diff-edit" && echo "pair $F" > "$D/duo-diff-edit/$(date +%s)-$$-$RANDOM"
    ```
-   **Register your agent session (on start or when taking over turbo mode).** Write a small JSON reference at `$D/duo-diff-edit-sessions$F.json` so the Meld frontend's header button (`↗ <label>`, `Ctrl+Shift+A`) jumps straight back to the window/session that owns the proposal. Overwrite it whenever a new session takes over; never put shell commands in it (only safe metadata and optional allowlisted deep-link URIs: `vscode://`, `claude://`, `antigravity://`, `cursor://`, `https://`):
+   **Register your agent session (on start or when taking over turbo mode).** Add a `session <json>` line right after `pair $F` in the same mailbox request file (or standalone `session $F <json>`) so Duo Diff Edit itself validates and writes `$D/duo-diff-edit-sessions$F.json` — no separate write permission to `duo-diff-edit-sessions/` needed! You can also write `$D/duo-diff-edit-sessions$F.json` directly. Either way, the Meld header button (`↗ <label>`, `Ctrl+Shift+A`) jumps straight back to the owning window/session (never put shell commands in it; only safe metadata and optional allowlisted deep-link URIs: `vscode://`, `claude://`, `antigravity://`, `cursor://`, `https://`):
    ```bash
-   S="$D/duo-diff-edit-sessions$F.json"; mkdir -p "$(dirname "$S")"
-   cat > "$S.new" <<EOF
-   {
-     "app": "claude-code",
-     "label": "Claude ($(basename "$(pwd)"))",
-     "window_title": "$(basename "$(pwd)")",
-     "resource_class": "code",
-     "session_id": "${CLAUDE_SESSION_ID:-}"
-   }
+   mkdir -p "$D/duo-diff-edit" && cat > "$D/duo-diff-edit/$(date +%s)-$$-$RANDOM" <<EOF
+   pair $F
+   session {"app":"claude-code","label":"Claude ($(basename "$(pwd)"))","window_title":"$(basename "$(pwd)")","resource_class":"code","session_id":"${CLAUDE_SESSION_ID:-}"}
    EOF
-   mv "$S.new" "$S"
    ```
    Set `"app"` and `"resource_class"` to match your host (`"code"` for VS Code, `"claude"` for Claude Desktop, `"konsole"` / `"alacritty"` for a Codex or CLI terminal, `"antigravity"` for Antigravity, plus `"url"` when a deep link exists).
 2. **Propose.** Write the whole proposal anew each round: the user's latest file plus your proposals they have not taken yet. Where the user has since edited lines that hold one of your untaken blocks (a table row, a paragraph), start that block from their new text and apply only your own change again: carrying your old block over whole would undo their edit once they take it. Start each round from `cp "$F"`, never from the old proposal: taking a block can rebalance table padding on the right, and an old block then shows as changed with only spaces differing. Before writing, check that every differing block holds a word change (`diff -w "$P.new" "$F"` lists only your proposals). That check cannot see the user's edit inside a line you carry over, so keep the user's file as each round's base (`cp "$F" "$P.base"`) and, before carrying a block, compare its lines in `$P.base` and `$F`: a line that changed is rebuilt from `$F`. Keep the file's line breaks (one paragraph per line stays one line), so the diff marks only what you changed; write to a copy and move it into place, so the side never shows a half-written file; move it only after every edit of the copy succeeded, never in a call that runs alongside them. The move itself checks this: it first greps the copy for a phrase from each edit's new text and refuses otherwise, so a failed edit can never go live unnoticed:

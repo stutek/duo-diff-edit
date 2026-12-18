@@ -204,6 +204,29 @@ def is_safe_jump_url(url: str) -> bool:
     return parsed.scheme.lower() in SAFE_JUMP_SCHEMES
 
 
+def sanitize_session_data(data: Any) -> Optional[Dict[str, Any]]:
+    """Validate and sanitize an agent session reference dict (shared by disk and mailbox)."""
+    if not isinstance(data, dict):
+        return None
+    out: Dict[str, Any] = {}
+    for key in ("app", "label", "window_title", "resource_class", "session_id"):
+        val = data.get(key)
+        if isinstance(val, str) and val.strip():
+            out[key] = val.strip()[:256]
+    pid = data.get("pid")
+    if isinstance(pid, int) and not isinstance(pid, bool) and pid > 0:
+        out["pid"] = pid
+    url = data.get("url")
+    if isinstance(url, str) and is_safe_jump_url(url.strip()):
+        out["url"] = url.strip()
+    if not any(k in out for k in ("window_title", "resource_class", "pid", "url", "label", "app")):
+        return None
+    if "label" not in out:
+        parts = [p for p in (out.get("app"), out.get("window_title") or out.get("session_id")) if p]
+        out["label"] = " · ".join(parts) if parts else "Agent"
+    return out
+
+
 def read_session(user_file: str, base: Optional[pathlib.Path] = None) -> Optional[Dict[str, Any]]:
     """Read the owning agent session reference JSON for `user_file`, if present and valid."""
     path = session_of(user_file, base)
@@ -219,25 +242,7 @@ def read_session(user_file: str, base: Optional[pathlib.Path] = None) -> Optiona
         data = json.loads(path.read_text(encoding="utf-8", errors="replace"))
     except (OSError, json.JSONDecodeError):
         return None
-    if not isinstance(data, dict):
-        return None
-    out: Dict[str, Any] = {}
-    for key in ("app", "label", "window_title", "resource_class", "session_id"):
-        val = data.get(key)
-        if isinstance(val, str) and val.strip():
-            out[key] = val.strip()[:256]
-    pid = data.get("pid")
-    if isinstance(pid, int) and pid > 0:
-        out["pid"] = pid
-    url = data.get("url")
-    if isinstance(url, str) and is_safe_jump_url(url.strip()):
-        out["url"] = url.strip()
-    if not any(k in out for k in ("window_title", "resource_class", "pid", "url", "label", "app")):
-        return None
-    if "label" not in out:
-        parts = [p for p in (out.get("app"), out.get("window_title") or out.get("session_id")) if p]
-        out["label"] = " · ".join(parts) if parts else "Agent"
-    return out
+    return sanitize_session_data(data)
 
 
 def write_session(user_file: str, data: Dict[str, Any], base: Optional[pathlib.Path] = None) -> Optional[pathlib.Path]:
@@ -314,6 +319,8 @@ def read_request_file(path: pathlib.Path, now: Optional[float] = None) -> Option
         return {"stale": True, "reqs": []}
     text = raw.decode("utf-8", errors="replace")
     reqs: List[Tuple[str, str]] = []
+    sessions: Dict[str, Dict[str, Any]] = {}
+    last_target: Optional[str] = None
     for line in text.splitlines():
         line = line.rstrip("\r")
         if not line.strip():
@@ -323,10 +330,36 @@ def read_request_file(path: pathlib.Path, now: Optional[float] = None) -> Option
         parts = line.split(" ", 1)
         if len(parts) != 2:
             continue
-        kind, file_path = parts[0], parts[1].strip()
-        if kind in ("pair", "git", "saved") and os.path.isabs(file_path):
-            reqs.append((kind, file_path))
-    return {"stale": False, "reqs": reqs}
+        kind, payload = parts[0], parts[1].strip()
+        if kind in ("pair", "git", "saved") and os.path.isabs(payload):
+            reqs.append((kind, payload))
+            last_target = payload
+        elif kind == "session" and payload:
+            # Either `session <json>` (attaches to preceding pair/git/saved target)
+            # or `session <abs_path> <json>` (standalone session registration).
+            target_path: Optional[str] = None
+            json_str: Optional[str] = None
+            if payload.startswith("{"):
+                target_path, json_str = last_target, payload
+            else:
+                jidx = payload.find(" {")
+                if jidx > 0:
+                    cand_path = payload[:jidx].strip()
+                    if os.path.isabs(cand_path):
+                        target_path = cand_path
+                        json_str = payload[jidx + 1:].strip()
+            if target_path and json_str and len(json_str.encode("utf-8")) <= MAX_SESSION_BYTES:
+                try:
+                    raw_sess = json.loads(json_str)
+                except json.JSONDecodeError:
+                    raw_sess = None
+                sanitized = sanitize_session_data(raw_sess)
+                if sanitized is not None:
+                    sessions[target_path] = sanitized
+    res: Dict[str, Any] = {"stale": False, "reqs": reqs}
+    if sessions:
+        res["sessions"] = sessions
+    return res
 
 
 def event_line(what: str, user_file: str, when: Optional[datetime.datetime] = None) -> str:

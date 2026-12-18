@@ -210,6 +210,39 @@ class ProtocolTest(unittest.TestCase):
         s2 = protocol.read_session(f, base=sdir)
         self.assertNotIn("url", s2)
 
+    def test_mailbox_session_lines(self):
+        mdir = self.base / "mailbox"
+        mdir.mkdir()
+        # 1. `session <json>` paired with preceding `pair <abs_path>`
+        req1 = mdir / "req1"
+        req1.write_text(
+            'pair /home/simon/Projects/doc.md\n'
+            'session {"app":"antigravity","label":"Antigravity (VS Code)","window_title":"Projects","resource_class":"code","url":"file:///etc/passwd"}\n',
+            encoding="utf-8",
+        )
+        p1 = protocol.read_request_file(req1)
+        self.assertIsNotNone(p1)
+        self.assertEqual(p1["reqs"], [("pair", "/home/simon/Projects/doc.md")])
+        self.assertIn("/home/simon/Projects/doc.md", p1["sessions"])
+        s1 = p1["sessions"]["/home/simon/Projects/doc.md"]
+        self.assertEqual(s1["label"], "Antigravity (VS Code)")
+        self.assertEqual(s1["resource_class"], "code")
+        self.assertNotIn("url", s1)  # disallowed file:// scheme stripped
+
+        # 2. Standalone `session <abs_path> <json>` (including spaces in path) + invalid lines ignored
+        req2 = mdir / "req2"
+        req2.write_text(
+            'session /home/simon/My Docs/notes.md {"app":"claude","label":"Claude","pid":1234}\n'
+            'session relative/path.md {"label":"Ignored"}\n'
+            'session /home/simon/bad.md {not-json\n',
+            encoding="utf-8",
+        )
+        p2 = protocol.read_request_file(req2)
+        self.assertIsNotNone(p2)
+        self.assertEqual(p2["reqs"], [])
+        self.assertEqual(list(p2["sessions"].keys()), ["/home/simon/My Docs/notes.md"])
+        self.assertEqual(p2["sessions"]["/home/simon/My Docs/notes.md"]["pid"], 1234)
+
     def test_preview_markdown_line_mapping(self):
         md = (
             "---\n"

@@ -345,6 +345,7 @@ def build_classes():
             self._perm_stage_tags: List[Gtk.TextTag] = []
             self._both_tags: List[Gtk.TextTag] = []
             self._both_stage_tags: List[Gtk.TextTag] = []
+            self._resync_after_diff = False
             self._both_spans: List[Tuple[Tuple[int, int], Tuple[int, int]]] = []
             self._word_cache: List[dict] = []
             self._stage_cache: List[dict] = []
@@ -592,6 +593,11 @@ def build_classes():
                     lm.queue_draw()
                 for gutter in getattr(doc, "actiongutter", ()) or ():
                     gutter.queue_draw()
+                # set_text() of a silent reload scrolled that pane to the top, and Meld can only tie the
+                # panes once the new diff exists: realign everything to Middle now.
+                if self._resync_after_diff and not doc._sync_vscroll_lock:
+                    self._resync_after_diff = False
+                    doc._sync_vscroll(doc.scrolledwindow[self.pane_working].get_vadjustment(), self.pane_working)
                 return False
 
             GLib.idle_add(redraw)
@@ -752,10 +758,10 @@ def build_classes():
             if not rects:
                 return False
             cr.save()
-            cr.set_source_rgb(0.07, 0.09, 0.15)
-            cr.set_line_width(2.0)
+            cr.set_source_rgba(0.12, 0.16, 0.24, 0.78)
+            cr.set_line_width(1.0)
             for x, y, w, h in rects:
-                cr.rectangle(x - 1, y, w + 2, h)
+                cr.rectangle(x - 0.5, y + 0.5, w + 1.0, max(1.0, h - 1.0))
             cr.stroke()
             cr.restore()
             return False
@@ -1275,6 +1281,7 @@ def build_classes():
             w_it = w_buf.get_iter_at_mark(w_buf.get_insert())
             saved_pos = (w_it.get_line(), w_it.get_line_offset())
 
+            self._resync_after_diff = True
             self.doc._sync_vscroll_lock = True
             # Disconnect Meld's buffer handlers before replacing external text so UndoSequence
             # is never polluted and no stale incremental diff edit runs.
@@ -1296,6 +1303,8 @@ def build_classes():
                 line_len = it.get_chars_in_line()
                 it.set_line_offset(min(saved_pos[1], max(0, line_len - (0 if it.ends_line() else 1))))
                 w_buf.place_cursor(it)
+                # If the diff already finished while the lock was held, tie the panes now as well.
+                self.doc._sync_vscroll(w_adj, self.pane_working)
                 return False
 
             GLib.idle_add(restore)
@@ -2400,6 +2409,12 @@ def build_classes():
                     pass
                 if parsed["stale"]:
                     continue
+                for target, sess_data in (parsed.get("sessions") or {}).items():
+                    if os.path.exists(target):
+                        protocol.write_session(target, sess_data)
+                        existing = self.duo_ctrl.duo_tabs.get(os.path.abspath(target))
+                        if existing is not None:
+                            existing._poll_session()
                 for kind, target in parsed["reqs"]:
                     if kind in ("pair", "git", "saved") and os.path.exists(target):
                         self.duo_ctrl.open_duo_pair(target)

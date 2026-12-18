@@ -419,6 +419,16 @@ def run_tests() -> int:
                     wait_until(lambda: "Codex (turbo)" in wctrl.agent_jump_button.get_label()),
                     f"session: jump button updated on takeover ({wctrl.agent_jump_button.get_label()})",
                 )
+                # Mailbox-carried `session <json>` lets sandboxed agents register without writing to sessions_dir
+                (mdir / "002-session-req").write_text(
+                    f"pair {doc_path}\n"
+                    'session {"app":"antigravity","label":"Antigravity (VS Code)","window_title":"Projects","resource_class":"code"}\n',
+                    encoding="utf-8",
+                )
+                check(
+                    wait_until(lambda: "Antigravity (VS Code)" in wctrl.agent_jump_button.get_label()),
+                    f"session: mailbox `session <json>` registered jump button ({wctrl.agent_jump_button.get_label()})",
+                )
 
                 # 14. Second `pair` on 200-line file preserves cursor & single tab; brings behind-tab forward
                 long_txt = "\n".join(f"line {i}" for i in range(1, 201)) + "\n"
