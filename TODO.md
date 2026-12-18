@@ -24,6 +24,7 @@ tags: [todo, bugs]
 ## Fixed (2026-12-18 15:54:13.211)
 
 - **`Ctrl+Shift+A` raised the wrong VS Code window:** all VS Code windows share one pid and class, and `window_title` was a substring test, so `Projects` also hit `doc.md (/home/simon/Projects/…) - Menopower - Visual Studio Code`; the first window in stacking order won. `protocol.build_kwin_raise_script` now scores windows (title equal to a whole ` - ` caption segment > substring > pid/class) and raises the best. Running Meld windows pick it up after their next start.
+- **Agent session reference registered through the mailbox:** the agent passes its window reference (`session <json>` right after `pair <path>`, or standalone `session <path> <json>`) in the same request that opens the diff; Duo Diff Edit validates it (`protocol.sanitize_session_data`) and writes `duo-diff-edit-sessions/<file>.json` itself, so agents need no write access to that directory.
 
 ## Open
 
