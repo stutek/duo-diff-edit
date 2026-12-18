@@ -262,7 +262,16 @@ def _js_literal(val: Any) -> str:
 
 
 def build_kwin_raise_script(session: Dict[str, Any]) -> Optional[str]:
-    """Build a safe KDE Plasma 6 KWin JS snippet that raises the owning agent window."""
+    """Build a safe KDE Plasma 6 KWin JS snippet that raises the owning agent window.
+
+    Several windows of one app often share a pid and resource class (all VS Code
+    windows run in one process), and a plain substring test of the title also hits
+    windows whose caption merely contains the folder in a file path
+    (`doc.md (/home/simon/Projects/x/doc.md) - x - Visual Studio Code` contains
+    `Projects`). So each window is scored: the title equal to a whole caption
+    segment (split on ` - ` / ` — `, the VS Code workspace-name slot) beats a
+    substring hit, which beats a bare pid or class match; the best score wins.
+    """
     title = session.get("window_title", "")
     rclass = session.get("resource_class", "")
     pid = session.get("pid", 0)
@@ -272,16 +281,26 @@ def build_kwin_raise_script(session: Dict[str, Any]) -> Optional[str]:
         f"const TITLE = {_js_literal(title)};\n"
         f"const RCLASS = {_js_literal(rclass.lower())};\n"
         f"const PID = {_js_literal(int(pid))};\n"
-        "const wins = workspace.windowList();\n"
-        "const match = (w) => {\n"
-        "  if (PID && w.pid === PID) return true;\n"
+        "const score = (w) => {\n"
         "  const rc = String(w.resourceClass || '').toLowerCase();\n"
         "  const cap = String(w.caption || '');\n"
-        "  if (RCLASS && !rc.includes(RCLASS)) return false;\n"
-        "  if (TITLE && !cap.includes(TITLE)) return false;\n"
-        "  return Boolean(RCLASS || TITLE);\n"
+        "  const pidHit = Boolean(PID) && w.pid === PID;\n"
+        "  if (RCLASS && !rc.includes(RCLASS) && !pidHit) return 0;\n"
+        "  let s = pidHit ? 1 : 0;\n"
+        "  if (TITLE) {\n"
+        "    const segs = cap.split(/ [-\\u2014\\u2013] /).map((x) => x.trim());\n"
+        "    if (segs.includes(TITLE)) s += 4;\n"
+        "    else if (cap.includes(TITLE)) s += 2;\n"
+        "  } else if (RCLASS && !s) {\n"
+        "    s = 1;\n"
+        "  }\n"
+        "  return s;\n"
         "};\n"
-        "const target = wins.find(match);\n"
+        "let target = null, best = 0;\n"
+        "for (const w of workspace.windowList()) {\n"
+        "  const s = score(w);\n"
+        "  if (s > best) { best = s; target = w; }\n"
+        "}\n"
         "if (target) { target.minimized = false; workspace.activeWindow = target; }\n"
     )
 

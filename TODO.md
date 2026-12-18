@@ -21,6 +21,10 @@ tags: [todo, bugs]
 
 - **Phone number / Markdown link wrapper painted half-yellow/half-green in Working:** folded Markdown link wrappers (`[label](url)` vs `label`) into one `protocol.diff_words` change and preserved two-half yellow/green painting over active `duo-stage-ready` spans in `meld/duo_meld.py`.
 
+## Fixed (2026-12-18 15:54:13.211)
+
+- **`Ctrl+Shift+A` raised the wrong VS Code window:** all VS Code windows share one pid and class, and `window_title` was a substring test, so `Projects` also hit `doc.md (/home/simon/Projects/…) - Menopower - Visual Studio Code`; the first window in stacking order won. `protocol.build_kwin_raise_script` now scores windows (title equal to a whole ` - ` caption segment > substring > pid/class) and raises the best. Running Meld windows pick it up after their next start.
+
 ## Open
 
 - **Claude Code pre-write hook:** optional hook refusing `Edit`/`Write` to a user file while an active proposal exists in `$XDG_RUNTIME_DIR/duo-diff-edit-proposals/` (prevents agents without the skill loaded from overwriting user files).

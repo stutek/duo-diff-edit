@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Unit tests for meld/protocol.py (mailbox, security, git index, word diff, agent sessions)."""
+import json
 import os
 import pathlib
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -209,6 +211,37 @@ class ProtocolTest(unittest.TestCase):
         protocol.write_session(f, {"label": "Bad", "url": "file:///bin/sh"}, base=sdir)
         s2 = protocol.read_session(f, base=sdir)
         self.assertNotIn("url", s2)
+
+    @unittest.skipUnless(shutil.which("node"), "node not installed")
+    def test_kwin_raise_picks_workspace_segment_not_path_substring(self):
+        """Several VS Code windows share one pid; a folder name inside another window's file path must not win."""
+        wins = [
+            {"resourceClass": "code_code", "pid": 77,
+             "caption": "izvoz.md (/home/simon/Projects/Menopower/izvoz.md) - Menopower - Visual Studio Code"},
+            {"resourceClass": "code_code", "pid": 77, "caption": "CV.md - JobHunt2026 - Visual Studio Code"},
+            {"resourceClass": "code_code", "pid": 77, "caption": "Prijava - Projects - Visual Studio Code"},
+            {"resourceClass": "konsole", "pid": 5, "caption": "Projects — Konsole"},
+        ]
+
+        def raised(session):
+            js = protocol.build_kwin_raise_script(session)
+            prog = (
+                f"const workspace = {{ activeWindow: null, windowList: () => {json.dumps(wins)} }};\n"
+                + js + "\nconsole.log(workspace.activeWindow ? workspace.activeWindow.caption : '');\n"
+            )
+            res = subprocess.run(["node", "-e", prog], stdout=subprocess.PIPE, text=True, check=True)
+            return res.stdout.strip()
+
+        self.assertEqual(raised({"window_title": "Projects", "resource_class": "code"}),
+                         "Prijava - Projects - Visual Studio Code")
+        self.assertEqual(raised({"window_title": "Projects", "resource_class": "code", "pid": 77}),
+                         "Prijava - Projects - Visual Studio Code")
+        self.assertEqual(raised({"window_title": "JobHunt2026", "resource_class": "code"}),
+                         "CV.md - JobHunt2026 - Visual Studio Code")
+        self.assertEqual(raised({"window_title": "Projects", "resource_class": "konsole"}), "Projects — Konsole")
+        # Substring fallback still works when no caption segment matches exactly
+        self.assertEqual(raised({"window_title": "Job", "resource_class": "code"}),
+                         "CV.md - JobHunt2026 - Visual Studio Code")
 
     def test_mailbox_session_lines(self):
         mdir = self.base / "mailbox"
