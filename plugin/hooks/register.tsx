@@ -1,4 +1,4 @@
-// A band of "📖" buttons above the prompt box in Visual Studio Code: one per local file the last answer mentions
+// A band of "🖋️🖋️" buttons above the prompt box in Visual Studio Code: one per local file the last answer mentions
 // (a markdown link or a path in inline code that exists). An answer is all assistant text since the user's last
 // message, read at turn.complete (its `answer` carries only the last block). The band stays until an answer brings
 // new files and is rebuilt at session start (window reload). A click writes the request "pair <absolute path>" (the
@@ -128,7 +128,7 @@ export const register: Register = (on, options) => {
     return (
       <Box flexDirection="row" flexWrap="wrap">
         {list.map((f) => (
-          <Button key={`diff:${f.path}`} label={`📖 ${f.path.split(/[\\/]/).pop()}${f.project ? ` (${f.project})` : ''}`}
+          <Button key={`diff:${f.path}`} label={`🖋️🖋️ ${f.path.split(/[\\/]/).pop()}${f.project ? ` (${f.project})` : ''}`}
             onPress={() => open(f.path)} />
         ))}
       </Box>

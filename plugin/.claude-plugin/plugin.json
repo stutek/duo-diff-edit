@@ -2,7 +2,7 @@
   "name": "duo-diff-edit",
   "displayName": "Duo Diff Edit",
   "version": "0.3.0",
-  "description": "Write together with an AI agent in a 3-pane Meld diff: a skill for proposing edits into a private proposal copy, and a band of 📖 buttons above the prompt that open files from the last answer in Duo Diff Edit.",
+  "description": "Write together with an AI agent in a 3-pane Meld diff: a skill for proposing edits into a private proposal copy, and a band of 🖋️🖋️ buttons above the prompt that open files from the last answer in Duo Diff Edit.",
   "author": { "name": "Simon Tutek" },
   "homepage": "https://github.com/stutek/duo-diff-edit",
   "repository": "https://github.com/stutek/duo-diff-edit",
@@ -11,8 +11,8 @@
   "userConfig": {
     "skill": {
       "type": "string",
-      "title": "Skill a 📖 click starts",
-      "description": "The skill every 📖 click starts with the file's path, as typed after the slash (duo-diff-edit:duo-diff-edit, or your own, whose frontmatter sets model and effort), besides opening the diff. Empty: the click only opens the diff. How to set it and build your own: the duo-diff-edit skill, section Configure.",
+      "title": "Skill a 🖋️🖋️ click starts",
+      "description": "The skill every 🖋️🖋️ click starts with the file's path, as typed after the slash (duo-diff-edit:duo-diff-edit, or your own, whose frontmatter sets model and effort), besides opening the diff. Empty: the click only opens the diff. How to set it and build your own: the duo-diff-edit skill, section Configure.",
       "default": ""
     }
   }

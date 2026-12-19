@@ -29,7 +29,7 @@ Processes of the same user are trusted, as they are for any local editor.
 
 ## The plugin for Claude Code
 
-The **📖** band only writes `pair <absolute path>` request files for existing files named in the agent's last answer, refusing paths with control characters. It notifies the user if no Duo Diff Edit window claims the request within 3 s.
+The **🖋️🖋️** band only writes `pair <absolute path>` request files for existing files named in the agent's last answer, refusing paths with control characters. It notifies the user if no Duo Diff Edit window claims the request within 3 s.
 
 ## Releases
 

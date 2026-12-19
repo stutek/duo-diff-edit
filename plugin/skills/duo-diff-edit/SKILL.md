@@ -1,6 +1,6 @@
 ---
 name: duo-diff-edit
-description: Edit a file together with the user in Duo Diff Edit (3-pane Meld diff: your proposal on the left, their working file in the middle, git staged index on the right). Open the diff with a request file, register your agent session, write your proposal into its own private file, and review each time the user saves. Use when the user asks to write, review or polish a file together, for "turbo mode" or "duo diff edit", or to configure what a 📖 click starts (skill, model, effort).
+description: Edit a file together with the user in Duo Diff Edit (3-pane Meld diff: your proposal on the left, their working file in the middle, git staged index on the right). Open the diff with a request file, register your agent session, write your proposal into its own private file, and review each time the user saves. Use when the user asks to write, review or polish a file together, for "turbo mode" or "duo diff edit", or to configure what a 🖋️🖋️ click starts (skill, model, effort).
 ---
 
 # Duo Diff Edit
@@ -20,7 +20,7 @@ P="$D/duo-diff-edit-proposals$F"       # your proposal for it: the file's absolu
 
 Never use a shared temp directory (`/tmp`) for either: another user could read the copies or plant a link where you write.
 
-1. **Open the diff.** Write a file with any name into `$D/duo-diff-edit/`, one line per file, each ending in a newline: `pair <absolute path>`. The running Duo Diff Edit window claims the request and deletes it. A proposal that does not exist yet starts as a copy of the file, so nothing differs. Open the diff before you write your first proposal, so the user sees both sides equal and then your changes arrive; a proposal left from an earlier session (`$P` exists before you open) shows old changes as if new: delete it first (`rm -f "$P"`), unless another session may still be using it (`$P` changed in the last 30 minutes, or the events file has a recent `BUSY-ACK`, `ACCEPT` or `PREFER` for the file): then leave it and ask the user. If the request file is still there after 3 s, no Duo Diff Edit window took it: tell the user to start `python3 meld/duo_meld.py`. A diff that is already open stays in its existing tab with cursor and scroll untouched; a request older than 60 s is dropped. A **📖** click writes the same request.
+1. **Open the diff.** Write a file with any name into `$D/duo-diff-edit/`, one line per file, each ending in a newline: `pair <absolute path>`. The running Duo Diff Edit window claims the request and deletes it. A proposal that does not exist yet starts as a copy of the file, so nothing differs. Open the diff before you write your first proposal, so the user sees both sides equal and then your changes arrive; a proposal left from an earlier session (`$P` exists before you open) shows old changes as if new: delete it first (`rm -f "$P"`), unless another session may still be using it (`$P` changed in the last 30 minutes, or the events file has a recent `BUSY-ACK`, `ACCEPT` or `PREFER` for the file): then leave it and ask the user. If the request file is still there after 3 s, no Duo Diff Edit window took it: tell the user to start `python3 meld/duo_meld.py`. A diff that is already open stays in its existing tab with cursor and scroll untouched; a request older than 60 s is dropped. A **🖋️🖋️** click writes the same request.
    ```bash
    mkdir -p "$D/duo-diff-edit" && echo "pair $F" > "$D/duo-diff-edit/$(date +%s)-$$-$RANDOM"
    ```
@@ -87,16 +87,16 @@ The older mode shows the git index (stage) on the left and the user's editor buf
    ```
 3. **Commit** only when the user asks, and take the saved file (`git commit -- <path>`); proposals the user did not accept are dropped. At the end delete `$C` and stop the watcher.
 
-## Configure: what a 📖 click starts (skill, model, effort)
+## Configure: what a 🖋️🖋️ click starts (skill, model, effort)
 
-A 📖 click always opens the diff. It can also start a skill with the file's path as its argument, as if the user typed `/<skill> <path>`. Each setting lives in the one place Claude Code reads it; set them when the user asks, and say what you changed.
+A 🖋️🖋️ click always opens the diff. It can also start a skill with the file's path as its argument, as if the user typed `/<skill> <path>`. Each setting lives in the one place Claude Code reads it; set them when the user asks, and say what you changed.
 
 | Setting       | Where it lives                                                                    | Values                                                                    |
 |---------------|-----------------------------------------------------------------------------------|---------------------------------------------------------------------------|
 | Skill         | the user's `~/.claude/settings.json`, `pluginConfigs.<plugin id>.options.skill`   | a skill name as typed after the slash; empty (the default): diff only     |
 | Model, effort | the frontmatter of that skill's `SKILL.md`: `model:` and `effort:`                | `model`: as for `/model` (`sonnet`, `opus`, `haiku`, a model ID, `inherit`); `effort`: `low`, `medium`, `high`, `xhigh`, `max` |
 
-- **Plugin id:** `duo-diff-edit@duo-diff-edit` when installed from the marketplace; `duo-diff-edit` (or `duo-diff-edit@inline`) when loaded with `--plugin-dir` or `CLAUDE_CODE_PLUGIN_DIRS`. Only the user's settings count: Claude Code ignores `pluginConfigs` in a project's `.claude/settings.json`, so a cloned repository cannot set it. The user can also set it in `/config` (row *Skill a 📖 click starts*).
+- **Plugin id:** `duo-diff-edit@duo-diff-edit` when installed from the marketplace; `duo-diff-edit` (or `duo-diff-edit@inline`) when loaded with `--plugin-dir` or `CLAUDE_CODE_PLUGIN_DIRS`. Only the user's settings count: Claude Code ignores `pluginConfigs` in a project's `.claude/settings.json`, so a cloned repository cannot set it. The user can also set it in `/config` (row *Skill a 🖋️🖋️ click starts*).
 - **Edit the settings file** by merging into it, never by overwriting it: read it, change only `pluginConfigs`, write it back as valid JSON. The new value applies from the next session or `/reload-plugins`.
   ```json
   { "pluginConfigs": { "duo-diff-edit@duo-diff-edit": { "options": { "skill": "turbo" } } } }
@@ -106,7 +106,7 @@ A 📖 click always opens the diff. It can also start a skill with the file's pa
   ```markdown
   ---
   name: turbo
-  description: Duo Diff Edit on a fast model, started by a 📖 click with the file's path.
+  description: Duo Diff Edit on a fast model, started by a 🖋️🖋️ click with the file's path.
   model: sonnet
   effort: low
   disable-model-invocation: true

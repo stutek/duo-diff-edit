@@ -80,7 +80,7 @@ test('band: files of the last answer with files; kept on an answer without files
 
   await complete($)
   let { band, labels } = await buttons($)
-  expect(labels).toEqual(['📖 SKILL.md', '📖 README.md', '📖 todo.md (notes)'])   // outside the root: no repository, its folder
+  expect(labels).toEqual(['🖋️🖋️ SKILL.md', '🖋️🖋️ README.md', '🖋️🖋️ todo.md (notes)'])   // outside the root: no repository, its folder
   await band.press({ key: 'diff:/home/me/project/README.md' })
   expect(w.written).toEqual([{ path: '/run/user/1000/duo-diff-edit/42', text: 'pair /home/me/project/README.md\n' }])
   await band.unmount()
@@ -88,12 +88,12 @@ test('band: files of the last answer with files; kept on an answer without files
   messages = [...messages, M('user', 'thanks'), M('assistant', 'You are welcome.')]   // an answer without files
   await complete($)
   ;({ band, labels } = await buttons($))
-  expect(labels).toEqual(['📖 SKILL.md', '📖 README.md', '📖 todo.md (notes)'])
+  expect(labels).toEqual(['🖋️🖋️ SKILL.md', '🖋️🖋️ README.md', '🖋️🖋️ todo.md (notes)'])
   await band.unmount()
 
   await $.session.start({ cwd: '/home/me/project', surface: 'vscode', isInteractive: true } as never)
   ;({ band, labels } = await buttons($))
-  expect(labels).toEqual(['📖 SKILL.md', '📖 README.md', '📖 todo.md (notes)'])
+  expect(labels).toEqual(['🖋️🖋️ SKILL.md', '🖋️🖋️ README.md', '🖋️🖋️ todo.md (notes)'])
   await band.unmount()
 })
 
@@ -103,7 +103,7 @@ test('band: a file of another project names that project', async ($, on) => {
     ['/home/me/project/a.md', '/home/me/Projects/Other/docs/b.md', '/home/me/Projects/Other/.git'], () => messages)
   await complete($)
   const { band, labels } = await buttons($)
-  expect(labels).toEqual(['📖 a.md', '📖 b.md (Other)'])   // the repository's folder, not docs/
+  expect(labels).toEqual(['🖋️🖋️ a.md', '🖋️🖋️ b.md (Other)'])   // the repository's folder, not docs/
   await band.unmount()
 })
 
@@ -114,7 +114,7 @@ test('band: without XDG_RUNTIME_DIR the mailbox is in the home directory, never 
 
   await complete($)
   const { band, labels } = await buttons($)
-  expect(labels).toEqual(['📖 a.md'])
+  expect(labels).toEqual(['🖋️🖋️ a.md'])
   await band.press({ key: 'diff:/home/me/project/a.md' })
   expect(w.written).toEqual([{ path: '/Users/me/.cache/duo-diff-edit/42', text: 'pair /home/me/project/a.md\n' }])
   await band.unmount()
@@ -156,7 +156,7 @@ test('band: no button for a link that decodes to control characters or does not 
     ['/home/me/project/a.md\ngit /etc/passwd', '/home/me/project/b%E0%A4%A.md', '/home/me/project/c.md'], () => messages)
   await complete($)
   const { band, labels } = await buttons($)
-  expect(labels).toEqual(['📖 c.md'])
+  expect(labels).toEqual(['🖋️🖋️ c.md'])
   await band.unmount()
 })
 

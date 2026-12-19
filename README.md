@@ -55,7 +55,7 @@ Files outside a git repository open cleanly in 2-pane mode (`Proposal | Working`
 - **Unsaved Working-pane crash recovery:** unsaved Working edits are persisted atomically to a private mode-`0600` recovery file (flushed on `SIGTERM`/`SIGINT`), restored into an unsaved buffer on reopen when strictly newer than disk, and removed automatically on manual `Ctrl+S`.
 - **BUSY freeze:** while an agent computes (`$D/duo-diff-edit-busy/<file>`), the Left pane locks, dims (a tooltip says why; no message bar, so neither pane's text moves), blocks transfers to and from it, emits `BUSY-ACK`, and thaws automatically when the agent finishes (stale signals older than 10 min are ignored).
 - **Agent session jump:** agents register their session in `$D/duo-diff-edit-sessions/<file>.json` so `↗ <label>` (`Ctrl+Shift+A`) raises the originating window (KDE Plasma 6 KWin via `qdbus6`, safe deep-link URIs, or X11 `wmctrl`).
-- **Claude Code plugin (`plugin/`):** teaches any shell-capable agent the protocol ([SKILL.md](plugin/skills/duo-diff-edit/SKILL.md)) and provides a band of **📖** buttons above the prompt that open files from the last answer directly in Duo Diff Edit.
+- **Claude Code plugin (`plugin/`):** teaches any shell-capable agent the protocol ([SKILL.md](plugin/skills/duo-diff-edit/SKILL.md)) and provides a band of **🖋️🖋️** buttons above the prompt that open files from the last answer directly in Duo Diff Edit.
 
 ## Install (Linux)
 
