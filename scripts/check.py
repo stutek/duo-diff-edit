@@ -22,9 +22,9 @@ ap.add_argument('--tag', help='a release tag that must match the version, e.g. v
 args = ap.parse_args()
 
 
-def step(name, cmd):
+def step(name, cmd, cwd=None):
     print(f'== {name}: {" ".join(map(str, cmd))}', flush=True)
-    if subprocess.run(cmd, cwd=root).returncode:
+    if subprocess.run(cmd, cwd=cwd or root).returncode:
         sys.exit(f'check failed: {name}')
 
 
@@ -45,7 +45,8 @@ claude = os.environ.get('CLAUDE') or shutil.which('claude')
 if not claude:
     sys.exit('check failed: no claude CLI (set CLAUDE to its path)')
 step('plugin validate', [claude, 'plugin', 'validate', '.'])
-step('plugin test', [claude, 'plugin', 'test', 'plugin'])
+# Claude Code 2.1.346 refuses `plugin test` in an untrusted folder (a fresh CI checkout): run it from the home folder
+step('plugin test', [claude, 'plugin', 'test', str(root / 'plugin')], cwd=pathlib.Path.home())
 
 if args.e2e:
     step('end-to-end meld', [sys.executable, root / 'scripts' / 'e2e-meld.py'])

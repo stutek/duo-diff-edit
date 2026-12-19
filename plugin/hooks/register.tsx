@@ -16,9 +16,10 @@ const ABSOLUTE = /^([A-Za-z]:[\\/]|\/)/
 const CONTROL = /[\u0000-\u001f\u007f]/   // a decoded %0A would add a second request line
 const TAKEN_WITHIN = 3000   // ms: the project's window takes a request at once, the focused window an orphan after 1.5 s
 const OPENED_WITHIN = 30000   // ms: a forwarded request ("open-<name>") waits for the project's new window to start
-// Two crossed fountain pens (agent and user writing together); a mid grey reads on light and dark buttons.
-const PENS = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16">'
-  + '<polygon points="1,3 3,1 11,9 14,14 9,11" fill="#7a7a7a"/><polygon points="15,3 13,1 5,9 2,14 7,11" fill="#a0a0a0"/></svg>'
+// Two parallel pens (agent and user writing together); a mid grey reads on light and dark buttons.
+const PEN = '<polygon points="0,0 2.4,0 2.4,9 1.2,12.5 0,9"/>'
+const PENS = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><g fill="#8a8a8a">'
+  + `<g transform="translate(5 1.5) rotate(30 1.2 6.5)">${PEN}</g><g transform="translate(10 1.5) rotate(30 1.2 6.5)">${PEN}</g></g></svg>`
 const paths = atom({ plugin: 'duo-diff-edit', key: 'paths' } as const, [] as Paths)
 
 const decode = (p: string): string => { try { return decodeURI(p) } catch { return '' } }   // a stray % is no link
