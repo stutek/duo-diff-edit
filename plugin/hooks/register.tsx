@@ -16,6 +16,9 @@ const ABSOLUTE = /^([A-Za-z]:[\\/]|\/)/
 const CONTROL = /[\u0000-\u001f\u007f]/   // a decoded %0A would add a second request line
 const TAKEN_WITHIN = 3000   // ms: the project's window takes a request at once, the focused window an orphan after 1.5 s
 const OPENED_WITHIN = 30000   // ms: a forwarded request ("open-<name>") waits for the project's new window to start
+// Two crossed fountain pens (agent and user writing together); a mid grey reads on light and dark buttons.
+const PENS = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16">'
+  + '<polygon points="1,3 3,1 11,9 14,14 9,11" fill="#7a7a7a"/><polygon points="15,3 13,1 5,9 2,14 7,11" fill="#a0a0a0"/></svg>'
 const paths = atom({ plugin: 'duo-diff-edit', key: 'paths' } as const, [] as Paths)
 
 const decode = (p: string): string => { try { return decodeURI(p) } catch { return '' } }   // a stray % is no link
@@ -98,7 +101,7 @@ export const register: Register = (on, options) => {
     const list = (await read($, paths)).filter((f) => typeof f === 'object')   // a value an older version stored: strings
     if (e.props.hasSurvey || !list.length) return next(e)
 
-    const { Box, Button } = $.ui.resolve(e)
+    const { Box, Button, Svg, Text } = $.ui.resolve(e)
     const open = async (abs: string) => {
       try {
         const dir = await mailbox($), name = String(await $.clock.now())
@@ -127,10 +130,18 @@ export const register: Register = (on, options) => {
     // and a Button has no tooltip. A file of another project carries that project's name instead.
     return (
       <Box flexDirection="row" flexWrap="wrap">
-        {list.map((f) => (
-          <Button key={`diff:${f.path}`} label={`🖋️🖋️ ${f.path.split(/[\\/]/).pop()}${f.project ? ` (${f.project})` : ''}`}
-            onPress={() => open(f.path)} />
-        ))}
+        {list.map((f) => {
+          const name = `${f.path.split(/[\\/]/).pop()}${f.project ? ` (${f.project})` : ''}`
+          // the desktop draws the card (two crossed pens, then the name); the terminal and VS Code draw the label
+          return (
+            <Button key={`diff:${f.path}`} label={`🖋️🖋️ ${name}`} onPress={() => open(f.path)}>
+              <Box flexDirection="row" gap="xs">
+                <Svg source={PENS} alt="🖋️🖋️" width={16} height={16} />
+                <Text>{name}</Text>
+              </Box>
+            </Button>
+          )
+        })}
       </Box>
     )
   })
