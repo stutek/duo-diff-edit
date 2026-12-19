@@ -8,6 +8,7 @@ tags: [todo, bugs]
 # Open points
 
 - [ ] **Retired VS Code extension still claims mailbox requests (2026-12-19 12:58:42.823625945, Menopower session).** With no `duo_meld.py` window running, a `pair <file>` request written to `$XDG_RUNTIME_DIR/duo-diff-edit/` was claimed by the old installed extension and opened the legacy stage↔buffer mode. Simon: »odprl si v zastarelem načinu, ki ne bi smel obstajati več, odpri z meld orodjem«. Next: uninstall the extension (`code --list-extensions | grep -i duo`), and in `plugin/skills/duo-diff-edit/SKILL.md` open via `python3 meld/duo_meld.py --session <json> <file>` (a second launch hands over to the running window) instead of the mailbox, and drop the »Index mode (git)« section.
+- [ ] **`Ctrl+Shift+A` does not reach Claude Desktop (2026-12-19, Menopower session).** The skill's session example sets `window_title` to the project folder name; the Claude Desktop window caption is just `Claude` (class `com.anthropic.Claude`), so the KWin score is 0 and nothing is raised. Simon: »ctrl + shift +a ne deluje«. Fixed for this session by writing `window_title: "Claude"`. Next: in `SKILL.md` use `"window_title":"Claude"` for Claude Desktop, and in `build_kwin_raise_script` fall back to a class/pid match when no caption matches the title.
 
 ## Fixed (2026-12-16)
 
