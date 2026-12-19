@@ -7,6 +7,8 @@ tags: [todo, bugs]
 
 # Open points
 
+- [ ] **Retired VS Code extension still claims mailbox requests (2026-12-19 12:58:42.823625945, Menopower session).** With no `duo_meld.py` window running, a `pair <file>` request written to `$XDG_RUNTIME_DIR/duo-diff-edit/` was claimed by the old installed extension and opened the legacy stage↔buffer mode. Simon: »odprl si v zastarelem načinu, ki ne bi smel obstajati več, odpri z meld orodjem«. Next: uninstall the extension (`code --list-extensions | grep -i duo`), and in `plugin/skills/duo-diff-edit/SKILL.md` open via `python3 meld/duo_meld.py --session <json> <file>` (a second launch hands over to the running window) instead of the mailbox, and drop the »Index mode (git)« section.
+
 ## Fixed (2026-12-16)
 
 - **DiffGrid GTK warning flood & GLib deprecation:** handled `DiffGrid` `"draw"` via `Gtk.Container.do_draw` + resize handles (zero `Drawing a gadget with negative dimensions` warnings) and switched `SIGINT` handler to `GLibUnix.signal_add`.
