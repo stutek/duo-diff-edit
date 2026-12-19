@@ -21,7 +21,7 @@ jobs:
         run: |
           sudo apt-get update -q
           sudo apt-get install -yq meld xvfb gir1.2-webkit2-4.1 python3-markdown-it
-      - run: npm install --global @anthropic-ai/claude-code@2.1.318
+      - run: npm install --global @anthropic-ai/claude-code@2.1.346
       - run: /usr/bin/python3 scripts/check.py --e2e --tag "$GITHUB_REF_NAME"
       - name: Package release archive
         run: |
