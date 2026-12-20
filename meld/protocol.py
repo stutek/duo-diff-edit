@@ -1,7 +1,7 @@
 """Protocol, security, git index, and word-diff helpers for the Meld frontend.
 
 Pure Python (no GTK dependency) so unit tests run everywhere without a display.
-Matches the mailbox, proposal, busy, and events protocol documented in README.md.
+Matches the command-line, proposal, session, and events protocol documented in README.md.
 """
 from __future__ import annotations
 
@@ -13,13 +13,9 @@ import pathlib
 import re
 import stat
 import subprocess
-import time
 from typing import Any, Callable, Dict, List, Optional, Tuple
 from urllib.parse import urlparse
 
-STALE_AFTER = 60.0       # seconds: drop requests older than this
-BUSY_STALE = 600.0       # seconds: a busy signal older than 10 min is dead
-MAX_REQUEST_BYTES = 64 * 1024
 MAX_EVENTS_BYTES = 1_000_000
 MAX_SESSION_BYTES = 16 * 1024
 SAFE_JUMP_SCHEMES = frozenset({"vscode", "vscode-insiders", "claude", "antigravity", "cursor", "https"})
@@ -33,24 +29,12 @@ def runtime_base() -> pathlib.Path:
     return pathlib.Path.home() / ".cache"
 
 
-def mailbox_dir() -> pathlib.Path:
-    return runtime_base() / "duo-diff-edit"
-
-
-def proposals_dir() -> pathlib.Path:
-    return runtime_base() / "duo-diff-edit-proposals"
-
-
 def events_dir() -> pathlib.Path:
     return runtime_base() / "duo-diff-edit-events"
 
 
 def events_file() -> pathlib.Path:
     return events_dir() / "saves"
-
-
-def busy_dir() -> pathlib.Path:
-    return runtime_base() / "duo-diff-edit-busy"
 
 
 def git_cache_dir() -> pathlib.Path:
@@ -115,12 +99,97 @@ def safe_under(base: pathlib.Path, target_file: str) -> Optional[pathlib.Path]:
     return candidate
 
 
-def proposal_of(user_file: str, base: Optional[pathlib.Path] = None) -> Optional[pathlib.Path]:
-    return safe_under(base or proposals_dir(), user_file)
+PRIVATE_DIR = ".private"
+DEFAULT_PROPOSAL_SUBDIR = "duo-diff-edit"
 
 
-def busy_of(user_file: str, base: Optional[pathlib.Path] = None) -> Optional[pathlib.Path]:
-    return safe_under(base or busy_dir(), user_file)
+def project_root(user_file: str) -> pathlib.Path:
+    """The project the file belongs to: its git work tree root, else the file's own directory."""
+    info = git_info(user_file)
+    if info:
+        return pathlib.Path(os.path.realpath(info[0]))
+    return pathlib.Path(os.path.realpath(os.path.dirname(os.path.abspath(user_file))))
+
+
+def default_proposal_path(user_file: str) -> pathlib.Path:
+    """`<root>/.private/duo-diff-edit/<file relative to root>`."""
+    root = project_root(user_file)
+    real = pathlib.Path(os.path.realpath(os.path.abspath(user_file)))
+    try:
+        rel = real.relative_to(root)
+    except ValueError:
+        rel = pathlib.Path(real.name)
+    return root / PRIVATE_DIR / DEFAULT_PROPOSAL_SUBDIR / rel
+
+
+def resolve_proposal_path(user_file: str, proposal: Optional[str] = None) -> Tuple[Optional[pathlib.Path], Optional[str]]:
+    """Validate where the agent's proposal for `user_file` lives.
+
+    The agent may only write inside its own work tree, so the proposal must sit in the project's
+    `.private/` directory: below `<root>/.private/`, no symlink in any component below the root, a
+    regular file or not yet existing, never the user's file itself, and git-ignored inside a git repo
+    (so a proposal is never committed). Returns (path, None) when safe, or (None, reason).
+    """
+    if any(ord(c) < 32 or ord(c) == 127 for c in (proposal or "")):
+        return None, "proposal path contains control characters"
+    root = project_root(user_file)
+    if proposal:
+        p = pathlib.Path(proposal)
+        if not p.is_absolute():
+            p = pathlib.Path(os.getcwd()) / p
+        cand = pathlib.Path(os.path.normpath(str(p)))
+    else:
+        cand = default_proposal_path(user_file)
+    private = root / PRIVATE_DIR
+    try:
+        rel = cand.relative_to(private)
+    except ValueError:
+        return None, f"proposal {cand} is not inside {private}/"
+    if not rel.parts:
+        return None, f"proposal {cand} is the {PRIVATE_DIR} directory itself"
+    cur = root
+    for part in (PRIVATE_DIR, *rel.parts):
+        cur = cur / part
+        try:
+            st = os.lstat(cur)
+        except FileNotFoundError:
+            break
+        except OSError as exc:
+            return None, f"cannot check {cur}: {exc}"
+        if stat.S_ISLNK(st.st_mode):
+            return None, f"{cur} is a symlink"
+        if cur != cand and not stat.S_ISDIR(st.st_mode):
+            return None, f"{cur} is not a directory"
+        if cur == cand and not stat.S_ISREG(st.st_mode):
+            return None, f"proposal {cand} is not a regular file"
+    if os.path.realpath(str(cand)) == os.path.realpath(os.path.abspath(user_file)):
+        return None, "proposal must not be the user's file"
+    if git_info(user_file):
+        code, _ = _run_git(str(root), ["check-ignore", "-q", "--no-index", "--", str(cand.relative_to(root))])
+        if code != 0:
+            return None, f"proposal {cand} is not git-ignored: add {PRIVATE_DIR}/ to .gitignore"
+    return cand, None
+
+
+def ensure_proposal(user_file: str, proposal_path: pathlib.Path) -> None:
+    """Create the proposal as a copy of the user's file if missing (directories 0700, file 0600)."""
+    if proposal_path.exists():
+        return
+    missing = []
+    d = proposal_path.parent
+    while not d.exists():
+        missing.append(d)
+        d = d.parent
+    for d in reversed(missing):
+        d.mkdir(mode=0o700)  # parents=True would ignore the mode for intermediate directories
+    data = pathlib.Path(user_file).read_bytes() if os.path.exists(user_file) else b""
+    tmp = proposal_path.with_name(f".{proposal_path.name}.{os.getpid()}.init")
+    fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        os.write(fd, data)
+    finally:
+        os.close(fd)
+    os.replace(tmp, proposal_path)
 
 
 def git_shadow_of(user_file: str, base: Optional[pathlib.Path] = None) -> Optional[pathlib.Path]:
@@ -205,7 +274,7 @@ def is_safe_jump_url(url: str) -> bool:
 
 
 def sanitize_session_data(data: Any) -> Optional[Dict[str, Any]]:
-    """Validate and sanitize an agent session reference dict (shared by disk and mailbox)."""
+    """Validate and sanitize an agent session reference dict (shared by disk and the --session argument)."""
     if not isinstance(data, dict):
         return None
     out: Dict[str, Any] = {}
@@ -305,80 +374,15 @@ def build_kwin_raise_script(session: Dict[str, Any]) -> Optional[str]:
     )
 
 
-def is_busy(signal_path: Optional[pathlib.Path], now: Optional[float] = None) -> bool:
-    if not signal_path:
-        return False
-    try:
-        st = os.lstat(signal_path)
-    except OSError:
-        return False
-    if not stat.S_ISREG(st.st_mode):
-        return False
-    t = time.time() if now is None else now
-    return (t - st.st_mtime) < BUSY_STALE
-
-
-def read_request_file(path: pathlib.Path, now: Optional[float] = None) -> Optional[dict]:
-    """Read a mailbox request file. Returns None if still being written or unreadable."""
-    try:
-        st = os.lstat(path)
-    except OSError:
-        return None
-    if not stat.S_ISREG(st.st_mode) or st.st_size == 0 or st.st_size > MAX_REQUEST_BYTES:
+def parse_session_json(text: str) -> Optional[Dict[str, Any]]:
+    """Parse and sanitize a `--session` JSON argument (size-capped); None when invalid."""
+    if not text or len(text.encode("utf-8")) > MAX_SESSION_BYTES:
         return None
     try:
-        raw = path.read_bytes()
-    except OSError:
+        data = json.loads(text)
+    except json.JSONDecodeError:
         return None
-    if not raw.endswith(b"\n"):
-        return None  # writer has not finished the line yet
-    t = time.time() if now is None else now
-    age = max(0.0, t - st.st_mtime)
-    if age > STALE_AFTER:
-        return {"stale": True, "reqs": []}
-    text = raw.decode("utf-8", errors="replace")
-    reqs: List[Tuple[str, str]] = []
-    sessions: Dict[str, Dict[str, Any]] = {}
-    last_target: Optional[str] = None
-    for line in text.splitlines():
-        line = line.rstrip("\r")
-        if not line.strip():
-            continue
-        if any(ord(c) < 32 or ord(c) == 127 for c in line):
-            continue
-        parts = line.split(" ", 1)
-        if len(parts) != 2:
-            continue
-        kind, payload = parts[0], parts[1].strip()
-        if kind in ("pair", "git", "saved") and os.path.isabs(payload):
-            reqs.append((kind, payload))
-            last_target = payload
-        elif kind == "session" and payload:
-            # Either `session <json>` (attaches to preceding pair/git/saved target)
-            # or `session <abs_path> <json>` (standalone session registration).
-            target_path: Optional[str] = None
-            json_str: Optional[str] = None
-            if payload.startswith("{"):
-                target_path, json_str = last_target, payload
-            else:
-                jidx = payload.find(" {")
-                if jidx > 0:
-                    cand_path = payload[:jidx].strip()
-                    if os.path.isabs(cand_path):
-                        target_path = cand_path
-                        json_str = payload[jidx + 1:].strip()
-            if target_path and json_str and len(json_str.encode("utf-8")) <= MAX_SESSION_BYTES:
-                try:
-                    raw_sess = json.loads(json_str)
-                except json.JSONDecodeError:
-                    raw_sess = None
-                sanitized = sanitize_session_data(raw_sess)
-                if sanitized is not None:
-                    sessions[target_path] = sanitized
-    res: Dict[str, Any] = {"stale": False, "reqs": reqs}
-    if sessions:
-        res["sessions"] = sessions
-    return res
+    return sanitize_session_data(data)
 
 
 def event_line(what: str, user_file: str, when: Optional[datetime.datetime] = None) -> str:

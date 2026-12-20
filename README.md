@@ -19,7 +19,7 @@ Duo Diff Edit wraps the system-installed [Meld](https://meld.app/) (Python 3, GT
 
 | Pane                | Content                                        | Role                                                                                                |
 | ------------------- | ---------------------------------------------- | --------------------------------------------------------------------------------------------------- |
-| **Left** (`0`)      | Agent proposal (`$D/duo-diff-edit-proposals`)  | Read-only typing by default (`--writable-proposal` unlocks); silently reloads on agent writes       |
+| **Left** (`0`)      | Agent proposal (`.private/duo-diff-edit/`)     | Read-only typing by default (`--writable-proposal` unlocks); silently reloads on agent writes       |
 | **Middle** (`1`)    | Working file (yours on disk)                   | Editable; `Ctrl+S` saves and logs `SAVE manual right`                                               |
 | **Right** (`2`)     | Git staged index (`:path`, `HEAD` pre-staging) | Read-only typing; `→` stages a block directly into the git index without modifying the working file |
 
@@ -53,9 +53,8 @@ Files outside a git repository open cleanly in 2-pane mode (`Proposal | Working`
 
 - **Table-padding preservation & clean wrapping:** copying a word or selection inside a space-padded Markdown table cell rebalances trailing spaces before `|` atomically in the same Undo step, avoiding phantom whitespace conflicts. Excess table-alignment spaces before `|` are also visually collapsed (`size=1` Pango tag, `invisible=False`) so long padded table rows wrap naturally without orphan words while every space byte stays intact on disk, in diffs, and in git.
 - **Unsaved Working-pane crash recovery:** unsaved Working edits are persisted atomically to a private mode-`0600` recovery file (flushed on `SIGTERM`/`SIGINT`), restored into an unsaved buffer on reopen when strictly newer than disk, and removed automatically on manual `Ctrl+S`.
-- **BUSY freeze:** while an agent computes (`$D/duo-diff-edit-busy/<file>`), the Left pane locks, dims (a tooltip says why; no message bar, so neither pane's text moves), blocks transfers to and from it, emits `BUSY-ACK`, and thaws automatically when the agent finishes (stale signals older than 10 min are ignored).
-- **Agent session jump:** agents register their session in `$D/duo-diff-edit-sessions/<file>.json` so `↗ <label>` (`Ctrl+Shift+A`) raises the originating window (KDE Plasma 6 KWin via `qdbus6`, safe deep-link URIs, or X11 `wmctrl`).
-- **Claude Code plugin (`plugin/`):** teaches any shell-capable agent the protocol ([SKILL.md](plugin/skills/duo-diff-edit/SKILL.md)) and provides a band of **🖋️🖋️** buttons above the prompt that open files from the last answer directly in Duo Diff Edit.
+- **Agent session jump:** an agent passes its session reference with `--session <json>`; Duo Diff Edit validates it and writes `<dir>/duo-diff-edit-sessions/<file>.json` itself, so `↗ <label>` (`Ctrl+Shift+A`) raises the originating window (KDE Plasma 6 KWin via `qdbus6`, safe deep-link URIs, or X11 `wmctrl`).
+- **Claude Code plugin (`plugin/`):** teaches any shell-capable agent the protocol ([SKILL.md](plugin/skills/duo-diff-edit/SKILL.md)) and provides a band of **🖋️🖋️** buttons above the prompt: a click starts the configured skill for a file from the last answer, and that skill's agent opens it in Duo Diff Edit.
 
 ## Install (Linux)
 
@@ -74,11 +73,12 @@ python3 meld/duo_meld.py --install-desktop
 ### 3. Run Duo Diff Edit
 
 ```bash
-python3 meld/duo_meld.py                      # run in mailbox-watcher mode
-python3 meld/duo_meld.py /path/to/file.md     # open a file immediately
+/usr/bin/python3 meld/duo_meld.py                      # an empty window
+/usr/bin/python3 meld/duo_meld.py /path/to/file.md     # open a file (a second launch opens it in the running window)
+/usr/bin/python3 meld/duo_meld.py --session '<json>' --proposal "$P" "$F"   # how an agent opens a diff
 ```
 
-Flags: `--writable-proposal`, `--two-pane`, `--no-mailbox`, `--no-preview`, `--install-desktop`.
+Use the system Python: a project's virtual environment may lack the GTK bindings (`gi`). Flags: `--session <json>` (the agent's session reference), `--proposal <path>` (inside the project's git-ignored `.private/`), `--writable-proposal`, `--two-pane`, `--no-preview`, `--install-desktop`. With `--session` or `--proposal`, give exactly one file. A refused argument exits with status 2.
 
 ### 4. Plugin for Claude Code (optional)
 
@@ -89,13 +89,12 @@ claude plugin install duo-diff-edit@duo-diff-edit
 
 ## Protocol
 
-All inter-process files live under `<dir>`, where `<dir>` is `$XDG_RUNTIME_DIR` (RAM, mode `0700`) or `~/.cache`:
+Requests arrive only on the command line (a second launch hands them to the running window over D-Bus); there is no mailbox and no freeze. Duo Diff Edit's own files live under `<dir>`, where `<dir>` is `$XDG_RUNTIME_DIR` (RAM, mode `0700`) or `~/.cache`; agents only read them:
 
-- **Mailbox (`<dir>/duo-diff-edit/`):** write a regular file with one newline-terminated request per line: `pair <absolute path>`, optionally followed by `session {"app":...,"label":...,"window_title":...,"resource_class":...}` (or standalone `session <absolute path> <json>`) so Duo Diff Edit registers the owning agent session itself without needing separate write permissions to `duo-diff-edit-sessions/` (requests older than 60 s are dropped).
-- **Proposals (`<dir>/duo-diff-edit-proposals/<absolute path>`):** private copy (mode `0600`). Agents write atomically (`cp` + `mv`); the Left pane reloads silently without moving the Middle pane's cursor or scroll position.
-- **Events (`<dir>/duo-diff-edit-events/saves`):** appends `<ISO time> <EVENT> <your file>` for `SAVE manual right|left`, `ACCEPT <first>-<last>`, `PREFER <first>-<last>`, `RESTORE <first>-<last>` (staged text copied back into Working), `STAGE <first>-<last>`, and `BUSY-ACK`.
-- **Busy (`<dir>/duo-diff-edit-busy/<absolute path>`):** created before computing and deleted after writing the proposal.
-- **Sessions (`<dir>/duo-diff-edit-sessions/<absolute path>.json`):** optional JSON metadata (`label`, `app`, `window_title`, `resource_class`, `pid`, `url`) powering the `↗ <label>` header button.
+- **Command line:** `duo_meld.py --session <json> --proposal <path> <absolute path>`.
+- **Proposals (`<project>/.private/duo-diff-edit/<path from project root>`, or the `--proposal` path):** the only file an agent writes; private (mode `0600`) inside the project's git-ignored `.private/`, so it is never committed. Duo Diff Edit refuses a path outside `.private/`, through a symbolic link, or not ignored by git. Agents write atomically (`cp` + `mv`) at any time; the Left pane reloads silently without moving the Middle pane's cursor or scroll position.
+- **Events (`<dir>/duo-diff-edit-events/saves`):** appends `<ISO time> <EVENT> <your file>` for `SAVE manual right|left`, `ACCEPT <first>-<last>`, `PREFER <first>-<last>`, `RESTORE <first>-<last>` (staged text copied back into Working), and `STAGE <first>-<last>`.
+- **Sessions (`<dir>/duo-diff-edit-sessions/<absolute path>.json`):** written by Duo Diff Edit from `--session`: JSON metadata (`label`, `app`, `window_title`, `resource_class`, `pid`, `url`) powering the `↗ <label>` header button.
 
 Security boundaries and refused inputs: [SECURITY.md](SECURITY.md).
 

@@ -3,14 +3,14 @@
 
 Ports the full scenario matrix of test/e2e-ui/run.js to the 3-pane Meld frontend:
   1. Own application_id (`io.github.stutek.DuoDiffEdit`) and taskbar icon name
-  2. Mailbox `pair <file>` opens a 3-pane tab (Proposal | Working | Git index);
-     proposal starts as a private (mode 0600) copy of the file
+  2. Command line `FILE` opens a 3-pane tab (Proposal | Working | Git index); the default
+     proposal is a private (mode 0600) copy in the project's git-ignored .private/;
+     `--session` registers the agent window, `--proposal` outside .private/ is refused,
+     inside it rebinds the open tab
   3. Markdown syntax highlighting active on ALL 3 panes
   4. Silent reload of Left pane on agent write (no reload banner, Working cursor preserved)
-  5. Read-only Left & Right typing guard (blocks typing, allows navigation & arrows,
-     stays read-only after BUSY freeze/thaw)
-  6. Writable Left: unsaved edits saved first on BUSY; unsaved edits survive external agent write
-  7. BUSY freeze + BUSY-ACK + thaw; stale BUSY (>10 min) ignored
+  5. Read-only Left & Right typing guard (blocks typing, allows navigation & arrows)
+  6. Writable Left: unsaved edits survive external agent write
   8. Accept Suggestion (Left -> Middle) + ACCEPT event; Prefer Mine (Middle -> Left) + PREFER event
   9. Insert Above & Insert Below (`copy_chunk(..., copy_up=True/False)`) without replacing text
  10. Word-by-word navigation & copy (`alpha beta gamma delta` vs `alpha BETA gamma DELTA`):
@@ -20,7 +20,7 @@ Ports the full scenario matrix of test/e2e-ui/run.js to the 3-pane Meld frontend
      and external git commit refreshing the Right pane
  13. Manual Save persists Working file and emits `SAVE manual right` (and Left -> `SAVE manual left`)
  14. Agent session jump button: hidden without session, shown on register, updated live on takeover
- 15. Second `pair` request on a 200-line file preserves cursor & single tab; brings behind-tab forward
+ 15. Second launch for the same 200-line file preserves cursor & single tab; brings behind-tab forward
  16. 2-pane fallback for a Markdown file outside any git repository
 """
 from __future__ import annotations
@@ -94,7 +94,8 @@ def run_tests() -> int:
         doc_path = repo / "report.md"
         start_text = "# Report\n\nFirst paragraph original.\n\nSecond paragraph stays.\n\nThird paragraph original.\n"
         doc_path.write_text(start_text, encoding="utf-8")
-        git(repo, "add", "report.md")
+        (repo / ".gitignore").write_text(".private/\n", encoding="utf-8")
+        git(repo, "add", "report.md", ".gitignore")
         git(repo, "commit", "-qm", "initial")
 
         # Also a file completely outside any git repo
@@ -142,7 +143,7 @@ def run_tests() -> int:
         MsgAreaController.new_from_text_and_icon = _recording_new_bar
 
         DuoApp, _, _ = duo_meld.build_classes()
-        app = DuoApp(watch_mailbox=True)
+        app = DuoApp()
         app.set_flags(app.get_flags() | Gio.ApplicationFlags.NON_UNIQUE)
 
         def _drive():
@@ -156,13 +157,16 @@ def run_tests() -> int:
                 check(app.get_accels_for_action("view.file-pull-left") == [], "Shift+Alt+Right freed for word copy")
                 check(app.get_accels_for_action("view.file-pull-right") == [], "Shift+Alt+Left freed for word copy")
 
-                # 1. Mailbox request opens 3-pane diff & private mode-0600 proposal copy
-                mdir = protocol.mailbox_dir()
-                (mdir / "001-req").write_text(f"pair {doc_path}\n", encoding="utf-8")
-                check(wait_until(lambda: str(doc_path) in wctrl.duo_tabs), "pair: mailbox request opened tab")
+                # 1. Command line opens a 3-pane diff; the default proposal is a private copy in .private/
+                check(not list(xdg_run.glob("duo-diff-edit")), "cli: no mailbox directory is created")
+                opts = duo_meld.parse_cli([str(doc_path)])
+                check(app.open_from_cli(opts.files, opts.proposal, opts.session_data) == 0, "cli: open FILE returns 0")
+                check(wait_until(lambda: str(doc_path) in wctrl.duo_tabs), "cli: FILE opened a tab")
                 ctrl = wctrl.duo_tabs[str(doc_path)]
                 tab = ctrl.doc
-                prop_path = protocol.proposal_of(str(doc_path))
+                prop_path = repo / ".private" / "duo-diff-edit" / "report.md"
+                check(ctrl.proposal_path == prop_path, f"cli: default proposal in the project's .private ({ctrl.proposal_path})")
+                check((stat.S_IMODE(os.stat(prop_path.parent).st_mode)) == 0o700, "cli: proposal directory is private (0700)")
                 check(tab.num_panes == 3, f"pair: 3-pane layout active (got {tab.num_panes})")
                 check(prop_path.exists() and prop_path.read_text(encoding="utf-8") == start_text, "pair: new proposal starts as copy of file")
                 check((stat.S_IMODE(os.stat(prop_path).st_mode)) == 0o600, "pair: proposal file is private (mode 0600)")
@@ -212,31 +216,7 @@ def run_tests() -> int:
                 check(ctrl._on_duo_key_press(tab.textview[0], make_key_event(Gdk.KEY_Down, Gdk.ModifierType.MOD1_MASK), 0) is False, "readonly: Alt+Down navigation allowed on Left pane")
                 check(ctrl._on_duo_key_press(tab.textview[2], make_key_event(Gdk.KEY_x), 2) is True, "readonly: typing blocked on Right (git index) pane")
 
-                # 5. BUSY freeze + BUSY-ACK + thaw + stale BUSY ignored + stays readonly after thaw
-                busy_path = protocol.busy_of(str(doc_path))
-                msg_before = tab.msgarea_mgr[0].get_msg_id()
-                protocol.atomic_write_private(busy_path, "")
-                check(wait_until(lambda: ctrl._busy and not tab.textview[0].get_editable()), "busy: signal freezes Left pane")
-                check(f" BUSY-ACK {doc_path}" in protocol.events_file().read_text(encoding="utf-8"), "busy: BUSY-ACK emitted")
-                dimmed = lambda: tab.textview[0].get_style_context().has_class("duo-busy")
-                check(dimmed(), "busy: the freeze dims the Left pane")
-                check(tab.msgarea_mgr[0].get_msg_id() == msg_before, "busy: no message bar shifts the Left text")
-                busy_path.unlink()
-                check(wait_until(lambda: not ctrl._busy and tab.textview[0].get_editable()), "busy: deleting signal thaws Left pane")
-                check(not dimmed(), "busy: thaw removes the dimming")
-                check(ctrl._on_duo_key_press(tab.textview[0], make_key_event(Gdk.KEY_x), 0) is True, "readonly: Left still blocks typing after BUSY thaw")
-
-                # Stale BUSY (>10 min old) must be ignored
-                acks_before = protocol.events_file().read_text(encoding="utf-8").count(f" BUSY-ACK {doc_path}")
-                protocol.atomic_write_private(busy_path, "")
-                old_t = time.time() - protocol.BUSY_STALE - 60
-                os.utime(busy_path, (old_t, old_t))
-                pump(0.45)
-                acks_after = protocol.events_file().read_text(encoding="utf-8").count(f" BUSY-ACK {doc_path}")
-                check(not ctrl._busy and acks_after == acks_before, "busy: stale signal (>10 min) ignored")
-                busy_path.unlink(missing_ok=True)
-
-                # 6. Writable Left: unsaved edits saved on BUSY & survive external agent write
+                # 5. Writable Left: unsaved edits survive an external agent write
                 ctrl.proposal_read_only = False
                 tab.textbuffer[0].insert(tab.textbuffer[0].get_start_iter(), "unsaved ")
                 check(tab.textbuffer[0].get_modified(), "writable left: buffer marked modified")
@@ -244,11 +224,6 @@ def run_tests() -> int:
                 protocol.atomic_write_private(prop_path, "external overwrite\n")
                 pump(0.55)
                 check(duo_meld._buffer_text(tab.textbuffer[0]).startswith("unsaved "), "writable left: unsaved edits survive external agent write")
-                protocol.atomic_write_private(busy_path, "")
-                check(wait_until(lambda: ctrl._busy), "writable left: BUSY froze dirty Left")
-                check(prop_path.read_text(encoding="utf-8").startswith("unsaved "), "writable left: unsaved text saved to proposal before BUSY freeze")
-                busy_path.unlink()
-                wait_until(lambda: not ctrl._busy)
                 ctrl.proposal_read_only = True
                 time.sleep(0.02)
                 protocol.atomic_write_private(prop_path, proposed)
@@ -419,29 +394,48 @@ def run_tests() -> int:
                     wait_until(lambda: "Codex (turbo)" in wctrl.agent_jump_button.get_label()),
                     f"session: jump button updated on takeover ({wctrl.agent_jump_button.get_label()})",
                 )
-                # Mailbox-carried `session <json>` lets sandboxed agents register without writing to sessions_dir
-                (mdir / "002-session-req").write_text(
-                    f"pair {doc_path}\n"
-                    'session {"app":"antigravity","label":"Antigravity (VS Code)","window_title":"Projects","resource_class":"code"}\n',
-                    encoding="utf-8",
-                )
+                # `--session` on the command line: Duo Diff Edit validates and stores the reference itself
+                sess_json = '{"app":"antigravity","label":"Antigravity (VS Code)","window_title":"Projects","resource_class":"code"}'
+                opts = duo_meld.parse_cli([str(doc_path), "--session", sess_json])
+                check(app.open_from_cli(opts.files, opts.proposal, opts.session_data) == 0, "cli: --session accepted")
                 check(
                     wait_until(lambda: "Antigravity (VS Code)" in wctrl.agent_jump_button.get_label()),
-                    f"session: mailbox `session <json>` registered jump button ({wctrl.agent_jump_button.get_label()})",
+                    f"session: --session registered jump button ({wctrl.agent_jump_button.get_label()})",
                 )
 
-                # 14. Second `pair` on 200-line file preserves cursor & single tab; brings behind-tab forward
+                # `--proposal` outside .private/ is refused; another path inside it rebinds the open tab
+                errors: list = []
+                opts = duo_meld.parse_cli([str(doc_path), "--proposal", str(repo / "elsewhere.md")])
+                check(
+                    app.open_from_cli(opts.files, opts.proposal, opts.session_data, errors.append) == 2
+                    and ctrl.proposal_path == prop_path and ".private" in "".join(errors),
+                    f"cli: --proposal outside .private refused ({errors})",
+                )
+                alt_prop = repo / ".private" / "agent-x" / "report.proposal.md"
+                alt_prop.parent.mkdir(parents=True, mode=0o700)
+                alt_prop.write_text("# Report\n\nAlternative proposal.\n", encoding="utf-8")
+                opts = duo_meld.parse_cli([str(doc_path), "--proposal", str(alt_prop)])
+                check(app.open_from_cli(opts.files, opts.proposal, opts.session_data) == 0, "cli: --proposal inside .private accepted")
+                check(
+                    ctrl.proposal_path == alt_prop
+                    and wait_until(lambda: "Alternative proposal." in duo_meld._buffer_text(tab.textbuffer[0])),
+                    "cli: --proposal rebinds the open tab and reloads the Left pane",
+                )
+                opts = duo_meld.parse_cli([str(doc_path), "--proposal", str(prop_path)])
+                app.open_from_cli(opts.files, opts.proposal, opts.session_data)
+                check(ctrl.proposal_path == prop_path, "cli: --proposal switches back to the default proposal")
+
+                # 14. Second launch on 200-line file preserves cursor & single tab; brings behind-tab forward
                 long_txt = "\n".join(f"line {i}" for i in range(1, 201)) + "\n"
                 tab.textbuffer[1].set_text(long_txt)
                 tab.textbuffer[1].place_cursor(tab.textbuffer[1].get_iter_at_line(150))
-                (mdir / "002-again").write_text(f"pair {doc_path}\n", encoding="utf-8")
-                check(wait_until(lambda: not (mdir / "002-again").exists()), "second pair: request claimed")
+                app.open_from_cli([str(doc_path)])
                 pump(0.3)
                 check(win.notebook.get_n_pages() == 1, "second pair: still 1 tab")
                 check(tab.textbuffer[1].get_iter_at_mark(tab.textbuffer[1].get_insert()).get_line() == 150, "second pair: cursor stays on line 151")
 
-                # 15. 2-pane mode outside git + behind-tab brought forward on repeat `pair`
-                (mdir / "003-plain").write_text(f"pair {plain_doc}\n", encoding="utf-8")
+                # 15. 2-pane mode outside git + behind-tab brought forward on a repeat launch
+                app.open_from_cli([str(plain_doc)])
                 check(wait_until(lambda: str(plain_doc) in wctrl.duo_tabs), "non-git: opened 2nd tab")
                 plain_ctrl = wctrl.duo_tabs[str(plain_doc)]
                 check(plain_ctrl.doc.num_panes == 2, f"non-git: 2-pane fallback active (got {plain_ctrl.doc.num_panes})")
@@ -450,10 +444,10 @@ def run_tests() -> int:
                     "non-git: Markdown syntax on both panes",
                 )
                 check(win.notebook.get_current_page() == win.notebook.page_num(plain_ctrl.doc), "behind-tab: plain tab is now active")
-                (mdir / "004-back").write_text(f"pair {doc_path}\n", encoding="utf-8")
+                app.open_from_cli([str(doc_path)])
                 check(
                     wait_until(lambda: win.notebook.get_current_page() == win.notebook.page_num(tab)),
-                    "behind-tab: repeat pair brought original diff tab to front",
+                    "behind-tab: repeat launch brought original diff tab to front",
                 )
                 check(tab.textbuffer[1].get_iter_at_mark(tab.textbuffer[1].get_insert()).get_line() == 150, "behind-tab: cursor still on line 151")
 
@@ -575,9 +569,19 @@ def run_tests() -> int:
                 tab.refresh_comparison()
                 pump(0.2)
                 tab.textbuffer[1].place_cursor(tab.textbuffer[1].get_iter_at_line(0))
+                # A word step first: it mirrors the change on the Left in yellow (duo-word-mirror)
+                check(
+                    ctrl.step_word(1, 1) is not None
+                    and ctrl._tag_ranges(tab.textbuffer[0], ctrl._mirror_tags[0]),
+                    "block: word step mirrors the change on the Left",
+                )
                 check(ctrl.push_block_right(1, stage_only=False), "block: Alt+Right from Middle accepted Left -> Middle")
                 pump(0.1)
                 check(duo_meld._buffer_text(tab.textbuffer[1]) == blk_left, "block: Working now matches Proposal")
+                check(
+                    not any(ctrl._tag_ranges(tab.textbuffer[i], ctrl._mirror_tags[i]) for i in range(3)),
+                    "block: accepting the block clears the stale yellow mirror highlight on the Left",
+                )
                 check(ctrl.push_block_right(1, stage_only=True), "block: Ctrl+Alt+Right staged Middle -> Right")
                 pump(0.1)
                 idx_blk, _ = protocol.git_index_text(str(repo), "report.md")

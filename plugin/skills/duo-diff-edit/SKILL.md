@@ -1,37 +1,31 @@
 ---
 name: duo-diff-edit
-description: Edit a file together with the user in Duo Diff Edit (3-pane Meld diff: your proposal on the left, their working file in the middle, git staged index on the right). Open the diff with a request file, register your agent session, write your proposal into its own private file, and review each time the user saves. Use when the user asks to write, review or polish a file together, for "turbo mode" or "duo diff edit", or to configure what a 🖋️🖋️ click starts (skill, model, effort).
+description: Edit a file together with the user in Duo Diff Edit (3-pane Meld diff: your proposal on the left, their working file in the middle, git staged index on the right). Open the diff on Duo Diff Edit's command line with your session reference and proposal path, write your proposal into the project's private folder, and review each time the user saves. Use when the user asks to write, review or polish a file together, for "turbo mode" or "duo diff edit", or to configure what a 🖋️🖋️ click starts (skill, model, effort).
 ---
 
 # Duo Diff Edit
 
 The user and you edit the same file in **Duo Diff Edit** (`meld/duo_meld.py`, a 3-pane Meld frontend). The diff shows **your proposal on the left**, **the user's working file in the middle**, and **the git staged index on the right** (2-pane outside git); the middle is editable, the left is read-only by default (`--writable-proposal` unlocks it; the arrows and copy shortcuts still write it). You never write the user's file: you write only the proposal, and the left side reloads silently without moving the user's cursor or scroll position. The user takes a block of yours with the gutter arrow `→` (`Alt+→`), puts their own text into your proposal with `←` (`Alt+←`), and stages blocks to the git index with `→` on the right divider; `Alt+↑`/`Alt+↓` step by block and `Shift+Alt+arrows` step and copy word by word.
 
-Requires Duo Diff Edit (`python3 meld/duo_meld.py`, https://github.com/stutek/duo-diff-edit). Run the shell commands below in bash.
-
-The mailbox and the proposals live in the directories Duo Diff Edit watches:
+Requires Duo Diff Edit (https://github.com/stutek/duo-diff-edit). Run the shell commands below in bash.
 
 ```bash
-D="${XDG_RUNTIME_DIR:-$HOME/.cache}"   # Linux: RAM (tmpfs), private to the user; elsewhere the home directory
-umask 077                              # requests and copies of the user's text stay private
+umask 077                              # copies of the user's text stay private
 F="$(pwd)/notes.md"                    # the user's file, absolute (Git Bash: /c/Users/…)
-P="$D/duo-diff-edit-proposals$F"       # your proposal for it: the file's absolute path under that directory
+R="$(git -C "$(dirname "$F")" rev-parse --show-toplevel 2>/dev/null || dirname "$F")"   # the project root
+P="$R/.private/duo-diff-edit/${F#"$R"/}"   # your proposal, inside the project's git-ignored .private/
+E="${XDG_RUNTIME_DIR:-$HOME/.cache}/duo-diff-edit-events/saves"   # events Duo Diff Edit appends (read only)
 ```
 
-Never use a shared temp directory (`/tmp`) for either: another user could read the copies or plant a link where you write.
+You write only `$P`. Never write the user's file, and never write Duo Diff Edit's own directories (`duo-diff-edit-sessions/`, the events file): Duo Diff Edit manages them. `$P` must lie inside `$R/.private/`, which git must ignore (add `.private/` to `.gitignore` if it is missing); Duo Diff Edit refuses any other path, a path through a symbolic link, or a path git does not ignore. Never use a shared temp directory (`/tmp`): another user could read the copies or plant a link where you write.
 
-1. **Open the diff.** Write a file with any name into `$D/duo-diff-edit/`, one line per file, each ending in a newline: `pair <absolute path>`. The running Duo Diff Edit window claims the request and deletes it. A proposal that does not exist yet starts as a copy of the file, so nothing differs. Open the diff before you write your first proposal, so the user sees both sides equal and then your changes arrive; a proposal left from an earlier session (`$P` exists before you open) shows old changes as if new: delete it first (`rm -f "$P"`), unless another session may still be using it (`$P` changed in the last 30 minutes, or the events file has a recent `BUSY-ACK`, `ACCEPT` or `PREFER` for the file): then leave it and ask the user. If the request file is still there after 3 s, no Duo Diff Edit window took it: tell the user to start `python3 meld/duo_meld.py`. A diff that is already open stays in its existing tab with cursor and scroll untouched; a request older than 60 s is dropped. A **🖋️🖋️** click writes the same request.
+1. **Open the diff** with your session reference and your proposal path on Duo Diff Edit's command line. Use the system Python (`/usr/bin/python3`): a project's `.venv` may lack the GTK bindings (`gi`). If a Duo Diff Edit window is already running, the command hands its arguments to that window and returns; otherwise it starts the window, so run it in the background:
    ```bash
-   mkdir -p "$D/duo-diff-edit" && echo "pair $F" > "$D/duo-diff-edit/$(date +%s)-$$-$RANDOM"
+   S='{"app":"claude-code","label":"Claude ('"$(basename "$(pwd)")"')","window_title":"'"$(basename "$(pwd)")"'","resource_class":"code","session_id":"'"${CLAUDE_SESSION_ID:-}"'"}'
+   /usr/bin/python3 <duo-diff-edit repository>/meld/duo_meld.py --session "$S" --proposal "$P" "$F" &
    ```
-   **Register your agent session (on start or when taking over turbo mode).** Add a `session <json>` line right after `pair $F` in the same mailbox request file (or standalone `session $F <json>`) so Duo Diff Edit itself validates and writes `$D/duo-diff-edit-sessions$F.json` — no separate write permission to `duo-diff-edit-sessions/` needed! You can also write `$D/duo-diff-edit-sessions$F.json` directly. Either way, the Meld header button (`↗ <label>`, `Ctrl+Shift+A`) jumps straight back to the owning window/session (never put shell commands in it; only safe metadata and optional allowlisted deep-link URIs: `vscode://`, `claude://`, `antigravity://`, `cursor://`, `https://`):
-   ```bash
-   mkdir -p "$D/duo-diff-edit" && cat > "$D/duo-diff-edit/$(date +%s)-$$-$RANDOM" <<EOF
-   pair $F
-   session {"app":"claude-code","label":"Claude ($(basename "$(pwd)"))","window_title":"$(basename "$(pwd)")","resource_class":"code","session_id":"${CLAUDE_SESSION_ID:-}"}
-   EOF
-   ```
-   Set `"app"` and `"resource_class"` to match your host (`"code"` for VS Code, `"claude"` for Claude Desktop, `"konsole"` / `"alacritty"` for a Codex or CLI terminal, `"antigravity"` for Antigravity, plus `"url"` when a deep link exists).
+   Duo Diff Edit validates the session JSON and writes the reference itself; the header button (`↗ <label>`, `Ctrl+Shift+A`) then jumps back to your window. Put only metadata and allowlisted deep links in it (`vscode://`, `claude://`, `antigravity://`, `cursor://`, `https://`), never a shell command. Set `"app"` and `"resource_class"` to your host (`"code"` for VS Code, `"claude"` with `"window_title":"Claude"` for Claude Desktop, `"konsole"` / `"alacritty"` for a terminal, `"antigravity"` for Antigravity, plus `"url"` when a deep link exists). A refused argument exits with status 2 and an error on stderr.
+   A proposal that does not exist yet starts as a copy of the file, so nothing differs: open the diff before you write your first proposal. A proposal left from an earlier session (`$P` exists before you open) shows old changes as if new: delete it first (`rm -f "$P"`), unless another session may still be using it (`$P` changed in the last 30 minutes, or `$E` has a recent `ACCEPT` or `PREFER` for the file): then leave it and ask the user. A diff that is already open stays in its tab with cursor and scroll untouched; a different `--proposal` switches that tab to the new proposal. A **🖋️🖋️** click starts your skill with the file's path; you then open the diff as above.
 2. **Propose.** Write the whole proposal anew each round: the user's latest file plus your proposals they have not taken yet. Where the user has since edited lines that hold one of your untaken blocks (a table row, a paragraph), start that block from their new text and apply only your own change again: carrying your old block over whole would undo their edit once they take it. Start each round from `cp "$F"`, never from the old proposal: taking a block can rebalance table padding on the right, and an old block then shows as changed with only spaces differing. Before writing, check that every differing block holds a word change (`diff -w "$P.new" "$F"` lists only your proposals). That check cannot see the user's edit inside a line you carry over, so keep the user's file as each round's base (`cp "$F" "$P.base"`) and, before carrying a block, compare its lines in `$P.base` and `$F`: a line that changed is rebuilt from `$F`. Keep the file's line breaks (one paragraph per line stays one line), so the diff marks only what you changed; write to a copy and move it into place, so the side never shows a half-written file; move it only after every edit of the copy succeeded, never in a call that runs alongside them. The move itself checks this: it first greps the copy for a phrase from each edit's new text and refuses otherwise, so a failed edit can never go live unnoticed:
    ```bash
    mkdir -p "$(dirname "$P")" && cp "$F" "$P.new"   # … edit "$P.new" …
@@ -39,27 +33,17 @@ Never use a shared temp directory (`/tmp`) for either: another user could read t
    mv "$P.new" "$P" && cksum < "$P" | cut -d' ' -f1   # the sum of your own write: its SAVE line is not the user's
    ```
    **A generated file** (built by a tool from a source, such as a report from an intro and data): port the user's edits into the source, then point the build's output at `$P.new`, never at `$F`. Writing `$F` under the open editor raises »changed on disk«, and the user's next save puts the stale buffer back. The Markdown preview renders the working pane, so it needs no build; exports (HTML, PDF) wait until the document is ready to send.
-   **Freeze the left side while you compute** (so the user's save cannot overwrite the proposal with an "overwrite" warning): create a signal file for the file, wait for the extension's acknowledgement, build and write the proposal, delete the signal. The extension then saves any unsaved text on the left (so your next read sees it), makes the left side read-only, greys it with two turning gears, and writes `<ISO time> BUSY-ACK <the user's file>` to the events file; it undoes all of it when the signal is gone. A signal older than 10 minutes counts as dead (you crashed); with no diff open nothing acknowledges, so wait at most 5 s and go on:
-   ```bash
-   B="$D/duo-diff-edit-busy$F"; mkdir -p "$(dirname "$B")"
-   n=$(grep -c " BUSY-ACK $F\$" "$D/duo-diff-edit-events/saves" 2>/dev/null)   # acknowledgements so far
-   : > "$B"                                                                # you start computing
-   for i in $(seq 25); do [ "$(grep -c " BUSY-ACK $F\$" "$D/duo-diff-edit-events/saves" 2>/dev/null)" -gt "${n:-0}" ] && break; sleep 0.2; done
-   # … read both sides (the left now holds the user's last text), build "$P.new" …
-   mv "$P.new" "$P"; rm -f "$B"                                            # write the proposal, then release the left side
-   ```
-   Keep the freeze short: it dims the left side and blocks transfers while the user works. With the left side read-only, build `$P.new` from `$F` before freezing (keep the `$F` you built from as `$P.base`), then freeze only to swap it in: `cmp -s "$P.base" "$F" && mv "$P.new" "$P"`, and rebuild if the user saved meanwhile.
-   Always delete the signal, also when the round fails (`trap 'rm -f "$B"' EXIT` in a script). Without the extension's new version nothing acknowledges and nothing freezes: the loop ends after 5 s and the old rule below still applies.
+   There is no freeze: write `$P` whenever a round is ready, and the left side reloads. If the user saved while you built the round, rebuild it: `cmp -s "$P.base" "$F" && mv "$P.new" "$P"`.
    With the left read-only there is no work on it to wait for. Where the user turned that off, do not write while they work on the left: wait until their last `SAVE left` is at least 5 s old. A failed edit ("modified since read") is the right brake: read again and merge.
 3. **The user** takes blocks (`→`), puts their text into your proposal (`←`), stages blocks into git (`→` on the right divider), edits the middle working pane, and saves (`Ctrl+S`).
 4. **Commit** only when the user asks, and only the user's file; your proposal is never committed. At the end delete it (`rm -f "$P"`) and stop the watcher.
 
 ## Review on save
 
-Wake on the user's own Ctrl+S (⌘S), never on a disk watcher or a typing pause. Duo Diff Edit appends to `$D/duo-diff-edit-events/saves`: `<ISO time> SAVE manual left|right <the user's file>` after a Ctrl+S, `<ISO time> PREFER <first>-<last> <file>` when the user puts their own text into your proposal (**Prefer mine**, a rejection), `<ISO time> RESTORE <first>-<last> <file>` when they copy their staged text from the git index back into Working (a rejection of the change in between), and `<ISO time> ACCEPT <first>-<last> <file>` when they take your block (**Accept suggestion**). Only `SAVE manual`, `PREFER` and `RESTORE` lines wake you; `ACCEPT` and pauses never start a round or a new proposal, so the left side does not move while the user works. Wait with a command that exits at its first event line, and re-arm it after each round (in Claude Code a background command notifies only when it exits; or use the Monitor tool, where each stdout line is an event and `-m1` is not needed):
+Wake on the user's own Ctrl+S (⌘S), never on a disk watcher or a typing pause. Duo Diff Edit appends to `$E`: `<ISO time> SAVE manual left|right <the user's file>` after a Ctrl+S, `<ISO time> PREFER <first>-<last> <file>` when the user puts their own text into your proposal (**Prefer mine**, a rejection), `<ISO time> RESTORE <first>-<last> <file>` when they copy their staged text from the git index back into Working (a rejection of the change in between), and `<ISO time> ACCEPT <first>-<last> <file>` when they take your block (**Accept suggestion**). Only `SAVE manual`, `PREFER` and `RESTORE` lines wake you; `ACCEPT` and pauses never start a round or a new proposal, so the left side does not move while the user works. Wait with a command that exits at its first event line, and re-arm it after each round (in Claude Code a background command notifies only when it exits; or use the Monitor tool, where each stdout line is an event and `-m1` is not needed):
 
 ```bash
-exec 3< <(exec tail -n0 -F "$D/duo-diff-edit-events/saves" 2>/dev/null); T=$!
+exec 3< <(exec tail -n0 -F "$E" 2>/dev/null); T=$!
 while IFS= read -r l <&3; do case "$l" in *" SAVE manual left $F"|*" SAVE manual right $F"|*" PREFER "*" $F"|*" RESTORE "*" $F") echo "$l"; break;; esac; done
 kill "$T"   # stop tail: a tail left alive keeps the background command open, so it never notifies
 ```
@@ -69,31 +53,13 @@ kill "$T"   # stop tail: a tail left alive keeps the background command open, so
 - `RESTORE`: the user went back to their staged text on those lines, rejecting what changed there since (often a block they took from you): do not propose it again unchanged.
 - **Learn:** compare what the user took, rewrote or left with your last proposal for the same place. When they rewrite the same kind of proposal a second time, record it as a rule or preference in the project's rules file and say so in your answer.
 
-## Index mode (git)
-
-The older mode shows the git index (stage) on the left and the user's editor buffer on the right; the user stages their own text with **Stage Block** (+), which also rejects your proposal for that block. Open it with `git <absolute path>` (on Windows `pwd -W` gives the `C:/…` form), or the user right-clicks a file: **Open in Duo Diff Edit (stage ↔ buffer)**. If no window has the project open, the focused window opens the project's folder in a new window, which takes it. A file outside git history enters the index empty, so all its content shows as new. Paths in git commands are relative to the repository root.
-
-1. **Propose.** Take the current index version and its hash, edit the copy, then write it back only if the user has not staged in the meantime:
-   ```bash
-   C="$D/duo-diff-edit-copies/<session>"; mkdir -p "$C"
-   git show :<path> > "$C/<name>"; base=$(git rev-parse :<path>)
-   # … edit "$C/<name>" …
-   [ "$(git rev-parse :<path>)" = "$base" ] && git update-index --cacheinfo 100644,$(git hash-object -w "$C/<name>"),<path>
-   ```
-   If the hash differs, the user staged meanwhile: take a fresh copy and redo the edit. The left side refreshes when the Visual Studio Code window has focus.
-2. **Review on stage.** A stage marks a finished part. A watcher prints `STAGE <path> <hash>` on each change; skip the hash of your own proposal, and judge only the staged part (`git diff --word-diff=porcelain <old> <new>`):
-   ```bash
-   z=; while sleep 2; do n=$(git ls-files -s -- <path>); [ "$n" != "$z" ] && [ -n "$z" ] && echo "STAGE <path> $(cut -d' ' -f2 <<<"$n")"; z=$n; done
-   ```
-3. **Commit** only when the user asks, and take the saved file (`git commit -- <path>`); proposals the user did not accept are dropped. At the end delete `$C` and stop the watcher.
-
 ## Configure: what a 🖋️🖋️ click starts (skill, model, effort)
 
-A 🖋️🖋️ click always opens the diff. It can also start a skill with the file's path as its argument, as if the user typed `/<skill> <path>`. Each setting lives in the one place Claude Code reads it; set them when the user asks, and say what you changed.
+A 🖋️🖋️ click starts a skill with the file's path as its argument, as if the user typed `/<skill> <path>`; that skill's agent opens the diff (step 1). Without a skill set, the click only shows a notice. Each setting lives in the one place Claude Code reads it; set them when the user asks, and say what you changed.
 
 | Setting       | Where it lives                                                                    | Values                                                                    |
 |---------------|-----------------------------------------------------------------------------------|---------------------------------------------------------------------------|
-| Skill         | the user's `~/.claude/settings.json`, `pluginConfigs.<plugin id>.options.skill`   | a skill name as typed after the slash; empty (the default): diff only     |
+| Skill         | the user's `~/.claude/settings.json`, `pluginConfigs.<plugin id>.options.skill`   | a skill name as typed after the slash; empty (the default): a notice only |
 | Model, effort | the frontmatter of that skill's `SKILL.md`: `model:` and `effort:`                | `model`: as for `/model` (`sonnet`, `opus`, `haiku`, a model ID, `inherit`); `effort`: `low`, `medium`, `high`, `xhigh`, `max` |
 
 - **Plugin id:** `duo-diff-edit@duo-diff-edit` when installed from the marketplace; `duo-diff-edit` (or `duo-diff-edit@inline`) when loaded with `--plugin-dir` or `CLAUDE_CODE_PLUGIN_DIRS`. Only the user's settings count: Claude Code ignores `pluginConfigs` in a project's `.claude/settings.json`, so a cloned repository cannot set it. The user can also set it in `/config` (row *Skill a 🖋️🖋️ click starts*).

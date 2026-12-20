@@ -8,8 +8,9 @@ forking Meld's source tree:
   - 3-pane layout in git repos: Left = agent proposal, Middle = your working file,
     Right = git staged index (equals HEAD before staging); 2-pane outside git
   - Markdown (and any other) syntax highlighting applied to all panes
-  - Mailbox watcher (`$XDG_RUNTIME_DIR/duo-diff-edit/`), silent left reload,
-    BUSY freeze + BUSY-ACK, events log (`SAVE manual`, `ACCEPT`, `PREFER`, `RESTORE`, `STAGE`),
+  - Command line as the only agent interface (`--session`, `--proposal` in the project's
+    git-ignored `.private/`; a later launch hands its argv to the running window over D-Bus),
+    silent left reload, events log (`SAVE manual`, `ACCEPT`, `PREFER`, `RESTORE`, `STAGE`),
     word-by-word navigation/copy (`Shift+Alt+arrows`), and one-click jump back to
     the owning agent session (`↗ <label>`, `Ctrl+Shift+A`).
 
@@ -162,17 +163,7 @@ def _file_sig(path: pathlib.Path) -> Optional[Tuple[int, int]]:
 
 
 def _ensure_proposal(user_file: str, proposal_path: pathlib.Path) -> None:
-    if proposal_path.exists():
-        return
-    proposal_path.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
-    data = pathlib.Path(user_file).read_bytes() if os.path.exists(user_file) else b""
-    tmp = proposal_path.with_name(f".{proposal_path.name}.{os.getpid()}.init")
-    fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    try:
-        os.write(fd, data)
-    finally:
-        os.close(fd)
-    os.replace(tmp, proposal_path)
+    protocol.ensure_proposal(user_file, proposal_path)
 
 
 def _install_desktop() -> None:
@@ -284,9 +275,6 @@ def build_classes():
     ActionIcons.icon_cache.clear()
 
     DUO_CSS = b"""
-    textview.duo-busy, textview.duo-busy text {
-        opacity: 0.55;
-    }
     .meld-actionbar > revealer > box {
         padding: 3px 0px;
     }
@@ -330,8 +318,6 @@ def build_classes():
             self.pane_working = 1
             self.pane_git = 2 if (git_root and git_rel and git_shadow) else None
 
-            self._busy = False
-            self._busy_path = protocol.busy_of(self.user_file)
             self._session_path = protocol.session_of(self.user_file)
             self._last_session_sig = _file_sig(self._session_path) if self._session_path else None
             self.agent_session: Optional[Dict[str, Any]] = protocol.read_session(self.user_file)
@@ -523,7 +509,6 @@ def build_classes():
                     doc.textbuffer[p].data.disconnect_by_func(doc.notify_file_changed)
 
             self._timers.append(GLib.timeout_add(400, self._poll_proposal))
-            self._timers.append(GLib.timeout_add(300, self._poll_busy))
             self._timers.append(GLib.timeout_add(600, self._poll_session))
             if self.pane_git is not None:
                 self._timers.append(GLib.timeout_add(1000, self._poll_git_index))
@@ -1139,8 +1124,6 @@ def build_classes():
             # Always disconnect first so overlapping refreshes can never attach duplicate handlers
             self.doc._disconnect_buffer_handlers()
             self._orig_connect_buffer_handlers()
-            if self._busy:
-                self.doc.textview[self.pane_proposal].set_editable(False)
             GLib.idle_add(self._apply_all_languages)
             if not self._recovery_checked:
                 self._recovery_checked = True
@@ -1186,7 +1169,7 @@ def build_classes():
         def _is_pane_typing_blocked(self, pane: int) -> bool:
             if pane == self.pane_git:
                 return True
-            if pane == self.pane_proposal and (self.proposal_read_only or self._busy):
+            if pane == self.pane_proposal and self.proposal_read_only:
                 return True
             return False
 
@@ -1298,11 +1281,15 @@ def build_classes():
                 self.doc._sync_vscroll_lock = False
                 if w_adj:
                     w_adj.set_value(saved_scroll)
-                line = min(saved_pos[0], max(0, w_buf.get_line_count() - 1))
-                it = w_buf.get_iter_at_line(line)
-                line_len = it.get_chars_in_line()
-                it.set_line_offset(min(saved_pos[1], max(0, line_len - (0 if it.ends_line() else 1))))
-                w_buf.place_cursor(it)
+                # Put the cursor back only if Meld reset it to the start meanwhile; a cursor someone moved
+                # after this replace was queued (a click, a later open) must not be pulled back to the old spot.
+                cur = w_buf.get_iter_at_mark(w_buf.get_insert())
+                if cur.get_offset() == 0 and saved_pos != (0, 0):
+                    line = min(saved_pos[0], max(0, w_buf.get_line_count() - 1))
+                    it = w_buf.get_iter_at_line(line)
+                    line_len = it.get_chars_in_line()
+                    it.set_line_offset(min(saved_pos[1], max(0, line_len - (0 if it.ends_line() else 1))))
+                    w_buf.place_cursor(it)
                 # If the diff already finished while the lock was held, tie the panes now as well.
                 self.doc._sync_vscroll(w_adj, self.pane_working)
                 return False
@@ -1335,6 +1322,19 @@ def build_classes():
             self._silent_replace_buffer(self.pane_proposal, text)
             return True
 
+        def rebind_proposal(self, proposal_path: pathlib.Path) -> None:
+            """Point an open tab at another proposal file (a later launch passed a different --proposal)."""
+            buf = self.doc.textbuffer[self.pane_proposal]
+            if not self.proposal_read_only and buf.get_modified():
+                self._persist_proposal()  # keep the user's edits to the old proposal
+            self.proposal_path = proposal_path
+            _ensure_proposal(self.user_file, proposal_path)
+            if buf.data:
+                buf.data.reset(Gio.File.new_for_path(str(proposal_path)))
+            self._last_proposal_sig = None
+            self._poll_proposal()
+            self._apply_pane_labels()
+
         def _poll_git_index(self) -> bool:
             if self.pane_git is None or not self.git_root or not self.git_rel:
                 return False
@@ -1362,36 +1362,6 @@ def build_classes():
             if not self.agent_session:
                 return False
             return jump_to_agent_session(self.agent_session)
-
-        # --- BUSY freeze / thaw -------------------------------------------------
-
-        def _poll_busy(self) -> bool:
-            on = protocol.is_busy(self._busy_path)
-            if on and not self._busy:
-                self._freeze_proposal()
-            elif not on and self._busy:
-                self._thaw_proposal()
-            return True
-
-        def _freeze_proposal(self) -> None:
-            buf = self.doc.textbuffer[self.pane_proposal]
-            if buf.get_modified():
-                self._persist_proposal()
-            self._busy = True
-            view = self.doc.textview[self.pane_proposal]
-            view.set_editable(False)
-            # Dim and explain in a tooltip, without a message bar: the bar pushed the Left text
-            # down and back on every round, which scroll sync carried into the Working pane.
-            view.get_style_context().add_class("duo-busy")
-            view.set_tooltip_text("The agent is writing a proposal; the Left pane and transfers are frozen.")
-            protocol.emit_event("BUSY-ACK", self.user_file)
-
-        def _thaw_proposal(self) -> None:
-            self._busy = False
-            view = self.doc.textview[self.pane_proposal]
-            view.set_editable(True)
-            view.get_style_context().remove_class("duo-busy")
-            view.set_tooltip_text(None)
 
         # --- Persist proposal / stage to git index ------------------------------
 
@@ -1468,6 +1438,9 @@ def build_classes():
             return first, last
 
         def _after_chunk_op(self, src: int, dst: int, chunk) -> None:
+            # A word step's mirror/stage-ready highlight marks text of the old diff; after a block
+            # transfer it no longer matches any change (it stayed yellow over identical text).
+            self._clear_word_mirror()
             first, last = self._working_line_span(src, dst, chunk)
             if dst == self.pane_proposal:
                 self._persist_proposal()
@@ -1484,8 +1457,6 @@ def build_classes():
         def replace_chunk(self, src, dst, chunk):
             if chunk is None:
                 return
-            if dst == self.pane_proposal and self._busy:
-                return
             self._orig_replace_chunk(src, dst, chunk)
             self._after_chunk_op(src, dst, chunk)
 
@@ -1493,16 +1464,12 @@ def build_classes():
         def copy_chunk(self, src, dst, chunk, copy_up):
             if chunk is None:
                 return
-            if dst == self.pane_proposal and self._busy:
-                return
             self._orig_copy_chunk(src, dst, chunk, copy_up)
             self._after_chunk_op(src, dst, chunk)
 
         @_recolor_after
         def delete_chunk(self, src, chunk):
             if chunk is None:
-                return
-            if src == self.pane_proposal and self._busy:
                 return
             self._orig_delete_chunk(src, chunk)
             first = chunk.start_a + 1
@@ -1959,8 +1926,6 @@ def build_classes():
 
         @_recolor_after
         def copy_word(self, src_pane: int, dst_pane: int, active_pane: Optional[int] = None) -> bool:
-            if dst_pane == self.pane_proposal and self._busy:
-                return False
             if active_pane is None:
                 if self.doc.focus_pane is self.doc.textview[self.pane_proposal]:
                     active_pane = self.pane_proposal
@@ -2242,20 +2207,23 @@ def build_classes():
             ctrl = self._active_duo_tab()
             return ctrl.jump_to_agent() if ctrl is not None else False
 
-        def open_duo_pair(self, user_file: str) -> DuoDiffController:
+        def open_duo_pair(self, user_file: str, proposal_path: Optional[pathlib.Path] = None) -> DuoDiffController:
             abs_file = os.path.abspath(user_file)
+            if proposal_path is None:
+                proposal_path, err = protocol.resolve_proposal_path(abs_file)
+                if err:
+                    raise ValueError(err)
+            prop = proposal_path
             existing = self.duo_tabs.get(abs_file)
             if existing is not None:
                 page_num = self.window.notebook.page_num(existing.doc)
                 if page_num >= 0:
+                    if os.path.abspath(str(existing.proposal_path)) != os.path.abspath(str(prop)):
+                        existing.rebind_proposal(prop)
                     self.window.notebook.set_current_page(page_num)
                     self.refresh_agent_button()
                     return existing
                 self.duo_tabs.pop(abs_file, None)
-
-            prop = protocol.proposal_of(abs_file)
-            if prop is None:
-                raise ValueError(f"Unsafe file path: {abs_file}")
 
             git_root = git_rel = None
             git_shadow = None
@@ -2307,19 +2275,14 @@ def build_classes():
         def __init__(
             self,
             *,
-            initial_files: Optional[List[str]] = None,
             proposal_read_only: bool = True,
             two_pane: bool = False,
-            watch_mailbox: bool = True,
             auto_preview: bool = True,
         ):
             super().__init__()
-            self.initial_files = list(initial_files or [])
             self.proposal_read_only = proposal_read_only
             self.two_pane = two_pane
-            self.watch_mailbox = watch_mailbox
             self.auto_preview = auto_preview
-            self._mailbox_timer: Optional[int] = None
             self.duo_ctrl: Optional[DuoWindowController] = None
 
             provider = Gtk.CssProvider()
@@ -2349,15 +2312,13 @@ def build_classes():
             self.set_accels_for_action("view.file-push-right", [])
             self.set_accels_for_action("view.file-pull-left", [])
             self.set_accels_for_action("view.file-pull-right", [])
-            if self.watch_mailbox:
-                protocol.prepare_private_dir(protocol.mailbox_dir())
-                protocol.prepare_private_dir(protocol.proposals_dir())
-                protocol.prepare_private_dir(protocol.events_dir())
-                protocol.prepare_private_dir(protocol.busy_dir())
-                protocol.prepare_private_dir(protocol.git_cache_dir())
-                protocol.prepare_private_dir(protocol.sessions_dir())
-                protocol.prepare_private_dir(protocol.recovery_dir())
-                self._mailbox_timer = GLib.timeout_add(400, self.poll_mailbox)
+            for d in (
+                protocol.events_dir(),
+                protocol.git_cache_dir(),
+                protocol.sessions_dir(),
+                protocol.recovery_dir(),
+            ):
+                protocol.prepare_private_dir(d)
 
         def flush_all_recoveries(self) -> int:
             if self.duo_ctrl is None:
@@ -2369,85 +2330,126 @@ def build_classes():
             return count
 
         def do_command_line(self, command_line):
-            args = command_line.get_arguments()[1:]
-            files = [a for a in args if not a.startswith("-")] or self.initial_files
-            self.initial_files = []
+            # Runs in the primary instance, also for a later launch whose argv came over D-Bus.
+            printerr = lambda msg: command_line.printerr(f"duo_meld.py: {msg}\n")
+            try:
+                opts = parse_cli(command_line.get_arguments()[1:], cwd=command_line.get_cwd())
+            except CliError as exc:
+                printerr(str(exc))
+                return 2
             if self.duo_ctrl is None:
                 self.new_window()
-            for f in files:
-                self.duo_ctrl.open_duo_pair(os.path.abspath(f))
-            if self.watch_mailbox:
-                self.poll_mailbox()
+            code = self.open_from_cli(opts.files, opts.proposal, opts.session_data, printerr)
             self.activate()
-            return 0
+            return code
 
-        def do_shutdown(self):
-            if self._mailbox_timer is not None:
-                if GLib.MainContext.default().find_source_by_id(self._mailbox_timer) is not None:
-                    GLib.source_remove(self._mailbox_timer)
-                self._mailbox_timer = None
-            Gtk.Application.do_shutdown(self)
-
-        def poll_mailbox(self) -> bool:
-            mdir = protocol.mailbox_dir()
-            if not mdir.is_dir() or self.duo_ctrl is None:
-                return True
-            try:
-                names = sorted(os.listdir(mdir))
-            except OSError:
-                return True
-            for name in names:
-                if name.startswith("."):
+        def open_from_cli(
+            self,
+            files: List[str],
+            proposal: Optional[str] = None,
+            session_data: Optional[Dict[str, Any]] = None,
+            printerr: Optional[Callable[[str], None]] = None,
+        ) -> int:
+            """Open each FILE; --proposal and --session apply to the single FILE they came with."""
+            report = printerr or (lambda msg: print(f"duo_meld.py: {msg}", file=sys.stderr))
+            code = 0
+            for f in files:
+                if not os.path.isfile(f):
+                    report(f"{f} is not a regular file")
+                    code = 2
                     continue
-                req_path = mdir / name
-                parsed = protocol.read_request_file(req_path)
-                if parsed is None:
+                prop, err = protocol.resolve_proposal_path(f, proposal)
+                if err:
+                    report(err)
+                    code = 2
                     continue
-                claimed = mdir / f".{os.getpid()}-{name}"
-                try:
-                    os.replace(req_path, claimed)
-                except OSError:
-                    continue
-                try:
-                    claimed.unlink(missing_ok=True)
-                except OSError:
-                    pass
-                if parsed["stale"]:
-                    continue
-                for target, sess_data in (parsed.get("sessions") or {}).items():
-                    if os.path.exists(target):
-                        protocol.write_session(target, sess_data)
-                        existing = self.duo_ctrl.duo_tabs.get(os.path.abspath(target))
-                        if existing is not None:
-                            existing._poll_session()
-                for kind, target in parsed["reqs"]:
-                    if kind in ("pair", "git", "saved") and os.path.exists(target):
-                        self.duo_ctrl.open_duo_pair(target)
-            return True
+                if session_data is not None:
+                    if protocol.write_session(f, session_data) is None:
+                        report(f"could not store the agent session for {f}")
+                        code = 2
+                ctrl = self.duo_ctrl.open_duo_pair(f, proposal_path=prop)
+                ctrl._poll_session()
+            return code
 
     return DuoApp, DuoWindowController, DuoDiffController
 
 
-def main(argv: Optional[List[str]] = None) -> int:
-    ap = argparse.ArgumentParser(description="Duo Diff Edit (Meld 3-pane frontend)")
-    ap.add_argument("files", nargs="*", help="Files to open immediately in pair mode")
+class CliError(ValueError):
+    """A command-line error: reported on the launcher's stderr, never by exiting the running window."""
+
+
+class _CliParser(argparse.ArgumentParser):
+    def error(self, message):  # argparse would sys.exit(), which must not happen inside the running app
+        raise CliError(message)
+
+
+def build_arg_parser() -> argparse.ArgumentParser:
+    ap = _CliParser(
+        prog="duo_meld.py",
+        description="Duo Diff Edit (Meld 3-pane frontend). A second launch hands its arguments to the running window.",
+    )
+    ap.add_argument("files", nargs="*", help="Files to open in pair mode (proposal | working file | git index)")
+    ap.add_argument(
+        "--session", metavar="JSON",
+        help="Owning agent window reference (app, label, window_title, resource_class, pid, url); "
+             "Duo Diff Edit validates it and stores it itself. Needs exactly one FILE.",
+    )
+    ap.add_argument(
+        "--proposal", metavar="PATH",
+        help="The agent's proposal file, inside the project's git-ignored .private/ "
+             "(default: <project>/.private/duo-diff-edit/<FILE relative to the project>). Needs exactly one FILE.",
+    )
     ap.add_argument("--writable-proposal", action="store_true", help="Allow direct typing on the left proposal pane")
     ap.add_argument("--two-pane", action="store_true", help="Disable the 3rd git-index pane")
-    ap.add_argument("--no-mailbox", action="store_true", help="Do not poll the mailbox directory")
     ap.add_argument("--no-preview", action="store_true", help="Do not auto-open the Markdown preview window")
     ap.add_argument("--install-desktop", action="store_true", help="Install desktop entry and separate taskbar icon")
-    opts = ap.parse_args(argv)
+    return ap
+
+
+def parse_cli(argv: List[str], cwd: Optional[str] = None) -> argparse.Namespace:
+    """Parse and validate arguments (shared by main() and the running app's do_command_line).
+
+    Relative FILE and --proposal paths resolve against `cwd` (the launching process's directory).
+    Adds `session_data` (sanitized dict or None). Raises CliError.
+    """
+    opts = build_arg_parser().parse_args(argv)
+    base = cwd or os.getcwd()
+    opts.files = [os.path.normpath(os.path.join(base, f)) for f in opts.files]
+    if opts.proposal:
+        opts.proposal = os.path.normpath(os.path.join(base, opts.proposal))
+    if (opts.session is not None or opts.proposal) and len(opts.files) != 1:
+        raise CliError("--session and --proposal need exactly one FILE")
+    opts.session_data = None
+    if opts.session is not None:
+        opts.session_data = protocol.parse_session_json(opts.session)
+        if opts.session_data is None:
+            raise CliError("--session is not a valid session JSON object (see README, agent session jump)")
+    return opts
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    raw = list(sys.argv[1:] if argv is None else argv)
+    try:
+        opts = parse_cli(raw)
+    except CliError as exc:
+        print(f"duo_meld.py: {exc}", file=sys.stderr)
+        return 2
 
     if opts.install_desktop:
         _install_desktop()
         return 0
 
+    # Fail early on the launcher's stderr; the running window checks again.
+    for f in opts.files:
+        _path, err = protocol.resolve_proposal_path(f, opts.proposal)
+        if err:
+            print(f"duo_meld.py: {err}", file=sys.stderr)
+            return 2
+
     DuoApp, _, _ = build_classes()
     app = DuoApp(
-        initial_files=opts.files,
         proposal_read_only=not opts.writable_proposal,
         two_pane=opts.two_pane,
-        watch_mailbox=not opts.no_mailbox,
         auto_preview=not opts.no_preview,
     )
     def _graceful_exit(*_args):
@@ -2462,7 +2464,13 @@ def main(argv: Optional[List[str]] = None) -> int:
     except (ImportError, AttributeError):
         GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGINT, _graceful_exit)
         GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGTERM, _graceful_exit)
-    return app.run([sys.argv[0], *opts.files])
+    # Absolute paths, so the running instance (maybe another cwd) reads them right after a D-Bus hand-over.
+    fwd = [*opts.files]
+    if opts.proposal:
+        fwd += ["--proposal", opts.proposal]
+    if opts.session is not None:
+        fwd += ["--session", opts.session]
+    return app.run([sys.argv[0], *fwd])
 
 
 if __name__ == "__main__":

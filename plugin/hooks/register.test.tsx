@@ -17,7 +17,7 @@ type Engine = Parameters<Parameters<typeof test>[1]>[0]
 // are POSIX, so the mocks below compare and record the path the mod wrote (drive and backslashes taken off).
 const posix = (p: string) => p.replace(/^[A-Za-z]:(?=[\\/])/, '').replace(/\\/g, '/')
 
-// The world beneath the mod: env, existing files, the mailbox (a written request stays until a window takes it).
+// The world beneath the mod: env, existing files, and a record of any file it writes (a click must write none).
 const setup = (on: On, env: Record<string, string>, exists: string[], messages: () => unknown[]) => {
   const w = { written: [] as { path: string, text: string }[], present: new Set<string>(), toasts: [] as string[], prompts: [] as string[] }
   const clock = mock.clock(on, { now: 42 })
@@ -82,7 +82,7 @@ test('band: files of the last answer with files; kept on an answer without files
   let { band, labels } = await buttons($)
   expect(labels).toEqual(['🖋️🖋️ SKILL.md', '🖋️🖋️ README.md', '🖋️🖋️ todo.md (notes)'])   // outside the root: no repository, its folder
   await band.press({ key: 'diff:/home/me/project/README.md' })
-  expect(w.written).toEqual([{ path: '/run/user/1000/duo-diff-edit/42', text: 'pair /home/me/project/README.md\n' }])
+  expect(w.written).toEqual([])   // no mailbox: only the skill's agent opens the diff, with duo_meld.py
   await band.unmount()
 
   messages = [...messages, M('user', 'thanks'), M('assistant', 'You are welcome.')]   // an answer without files
@@ -107,49 +107,6 @@ test('band: a file of another project names that project', async ($, on) => {
   await band.unmount()
 })
 
-// The test engine resolves paths on POSIX, so Windows paths (C:\…) are not testable here.
-test('band: without XDG_RUNTIME_DIR the mailbox is in the home directory, never the shared temp directory', async ($, on) => {
-  const messages = [M('user', 'go'), M('assistant', 'See [a.md](a.md).')]
-  const w = setup(on, { HOME: '/Users/me/', TMPDIR: '/tmp', TEMP: '/never' }, ['/home/me/project/a.md'], () => messages)
-
-  await complete($)
-  const { band, labels } = await buttons($)
-  expect(labels).toEqual(['🖋️🖋️ a.md'])
-  await band.press({ key: 'diff:/home/me/project/a.md' })
-  expect(w.written).toEqual([{ path: '/Users/me/.cache/duo-diff-edit/42', text: 'pair /home/me/project/a.md\n' }])
-  await band.unmount()
-})
-
-test('band: a request no window takes within 3 s raises a toast; a taken one does not', async ($, on) => {
-  const messages = [M('user', 'go'), M('assistant', 'See [a.md](a.md).')]
-  const w = setup(on, { XDG_RUNTIME_DIR: '/run/user/1000' }, ['/home/me/project/a.md'], () => messages)
-  await complete($)
-  const { band } = await buttons($)
-
-  await band.press({ key: 'diff:/home/me/project/a.md' })
-  await w.clock.advance(2999)
-  expect(w.toasts).toEqual([])
-  await w.clock.advance(1)
-  expect(w.toasts.length).toBe(1)
-  expect(w.toasts[0]).toContain('no Duo Diff Edit window took the request')
-
-  await band.press({ key: 'diff:/home/me/project/a.md' })
-  w.present.clear()   // a window took it
-  await w.clock.advance(30000)
-  expect(w.toasts.length).toBe(1)
-
-  await band.press({ key: 'diff:/home/me/project/a.md' })
-  const sent = w.written[w.written.length - 1].path
-  w.present.delete(sent)   // the focused window forwarded it; the project's window never takes it
-  w.present.add(sent.replace(/[^/]+$/, (n) => `open-${n}`))
-  await w.clock.advance(3000)
-  expect(w.toasts.length).toBe(1)
-  await w.clock.advance(27000)
-  expect(w.toasts.length).toBe(2)
-  expect(w.toasts[1]).toContain("the project's window did not take the request")
-  await band.unmount()
-})
-
 test('band: no button for a link that decodes to control characters or does not decode', async ($, on) => {
   const messages = [M('user', 'go'), M('assistant', 'See [x](a.md%0Agit%20/etc/passwd), [y](b%E0%A4%A.md) and [z](c.md).')]
   setup(on, { XDG_RUNTIME_DIR: '/run/user/1000' },
@@ -160,14 +117,15 @@ test('band: no button for a link that decodes to control characters or does not 
   await band.unmount()
 })
 
-test('band: without the skill option a click only opens the diff', async ($, on) => {
+test('band: without the skill option a click writes nothing and says to set the skill', async ($, on) => {
   const messages = [M('user', 'go'), M('assistant', 'See [a.md](a.md).')]
   const w = setup(on, { XDG_RUNTIME_DIR: '/run/user/1000' }, ['/home/me/project/a.md'], () => messages)
   await complete($)
   const { band } = await buttons($)
   await band.press({ key: 'diff:/home/me/project/a.md' })
-  expect(w.written.length).toBe(1)
+  expect(w.written).toEqual([])
   expect(w.prompts).toEqual([])
+  expect(w.toasts.at(-1)).toContain('no skill is set')
   await band.unmount()
 })
 
@@ -177,7 +135,7 @@ test('band: with the skill option a click also starts that skill for the file', 
   await complete($)
   const { band } = await buttons($)
   await band.press({ key: 'diff:/home/me/project/a.md' })
-  expect(w.written).toEqual([{ path: '/run/user/1000/duo-diff-edit/42', text: 'pair /home/me/project/a.md\n' }])
+  expect(w.written).toEqual([])
   expect(w.prompts).toEqual(['/turbo-pregled /home/me/project/a.md'])
 
   await band.press({ key: 'diff:/home/me/project/b c.md' })   // a decoded link may carry words: no prompt for it

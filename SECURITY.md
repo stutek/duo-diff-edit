@@ -13,12 +13,11 @@ Report it privately on GitHub: **Security → Report a vulnerability** in [stute
 
 ## What is trusted
 
-Duo Diff Edit acts on request files in a mailbox directory, so **whoever can write to the mailbox can open files in the diff window**. All IPC directories are therefore private to the user:
+Duo Diff Edit takes requests **only on its command line** (`duo_meld.py [--session <json>] [--proposal <path>] <file>`; a second launch hands its arguments to the running window over the session D-Bus of `Gio.Application`). There is no mailbox directory, and the proposal is never frozen or locked: the agent may rewrite it at any time and the Left pane reloads silently.
 
-- **Location:** `$XDG_RUNTIME_DIR/duo-diff-edit` (Linux: RAM, owned by the user, mode `0700`), otherwise `~/.cache/duo-diff-edit`. Never a shared temp directory such as `/tmp`, where another user could plant requests or symbolic links.
-- **Directory checks:** refuses a directory that is a symbolic link or owned by another user, and tightens permissions to mode `0700`.
-- **Requests:** only regular files up to 64 KiB ending in a newline are read (no symlinks, FIFOs, or devices). Only `pair <absolute path>`, `git <absolute path>`, `saved <absolute path>`, and `session [<absolute path>] <json>` lines are accepted (session JSON passes the same 16 KiB cap, field allowlist, and URL scheme allowlist as `duo-diff-edit-sessions/`); paths with control characters are refused; requests older than 60 s are dropped.
-- **Proposals:** private copies in `$XDG_RUNTIME_DIR/duo-diff-edit-proposals` (mode `0600`), written atomically. Path traversal outside the proposals root is refused. Agents can never modify the working file directly — changes reach disk only when the user accepts/copies them and saves.
+- **Command line:** exactly one existing regular file when `--session` or `--proposal` is given; arguments with control characters are refused. A refused launch exits with status 2 and changes nothing.
+- **Proposals:** `--proposal` must resolve inside `<project root>/.private/` (the git root of the file, else its folder), not `.private` itself and not the user's file; no component of the path may be a symbolic link, the target must be a regular file if it exists, and git must ignore it (`git check-ignore`). Without `--proposal` the proposal is `<project root>/.private/duo-diff-edit/<file relative to the root>`. Duo Diff Edit creates missing directories with mode `0700` and the file with mode `0600`, atomically. Agents never modify the working file directly: changes reach disk only when the user accepts them and saves.
+- **Session reference:** the `--session` JSON passes a 16 KiB cap, a field allowlist, and the URL scheme allowlist below; Duo Diff Edit writes `duo-diff-edit-sessions/<file>.json` itself, so agents need no write access there.
 - **Events:** `saves` in `$XDG_RUNTIME_DIR/duo-diff-edit-events` (mode `0600`, truncated past 1 MiB) is append-only from Duo Diff Edit and holds only timestamps, event names, line spans, and file paths (no content).
 - **Recovery copies (`duo-diff-edit-recovery/`):** unsaved Working-pane text is backed up privately (mode `0700` dir, mode `0600` atomic files, symlinks refused) while modified and flushed on `SIGTERM`/`SIGINT`; deleted on manual save (`Ctrl+S`) and only restored into an unsaved buffer when strictly newer than the file on disk.
 - **Git calls:** invoked via `subprocess.run` with explicit argv lists (never through a shell), `core.fsmonitor=false`, and a 5 s timeout. Staging writes only to the git index (`git hash-object -w --stdin`, `git update-index --cacheinfo`), never modifying the working tree.
@@ -29,7 +28,7 @@ Processes of the same user are trusted, as they are for any local editor.
 
 ## The plugin for Claude Code
 
-The **🖋️🖋️** band only writes `pair <absolute path>` request files for existing files named in the agent's last answer, refusing paths with control characters. It notifies the user if no Duo Diff Edit window claims the request within 3 s.
+The **🖋️🖋️** band writes no file. A click only starts the skill set in `/config` as `/<skill> <absolute path>`, for existing files named in the agent's last answer: paths with control characters get no button, a path with whitespace or quotes starts nothing, and a skill option that is not a skill name starts nothing. Without a valid skill a click shows a notice.
 
 ## Releases
 

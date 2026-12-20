@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Unit tests for meld/protocol.py (mailbox, security, git index, word diff, agent sessions)."""
+"""Unit tests for meld/protocol.py (command line, proposal paths, security, git index, word diff, agent sessions)."""
 import json
 import os
 import pathlib
@@ -56,34 +56,67 @@ class ProtocolTest(unittest.TestCase):
         ok = protocol.safe_under(b, "/home/user/notes a.md")
         self.assertEqual(ok, b / "home/user/notes a.md")
 
-    def test_request_parsing_and_staleness(self):
-        req = self.base / "req1"
-        req.write_text("pair /tmp/a.md", encoding="utf-8")  # missing trailing newline
-        self.assertIsNone(protocol.read_request_file(req))
+    def test_proposal_path_inside_git_ignored_private(self):
+        repo = self.base / "proj"
+        (repo / "docs").mkdir(parents=True)
+        git(repo, "init", "-q")
+        f = repo / "docs" / "a.md"
+        f.write_text("x\n", encoding="utf-8")
+        real = pathlib.Path(os.path.realpath(repo))
 
-        req.write_text("pair /tmp/a b.md\r\nrm -rf /\npair /tmp/bad\x07.md\ngit /tmp/b.md\n", encoding="utf-8")
-        parsed = protocol.read_request_file(req)
-        self.assertEqual(parsed, {"stale": False, "reqs": [("pair", "/tmp/a b.md"), ("git", "/tmp/b.md")]})
+        # Not git-ignored yet: refused, so a proposal can never be committed
+        path, err = protocol.resolve_proposal_path(str(f))
+        self.assertIsNone(path)
+        self.assertIn("not git-ignored", err)
 
-        big = self.base / "big"
-        big.write_bytes(b"x" * (protocol.MAX_REQUEST_BYTES + 1))
-        self.assertIsNone(protocol.read_request_file(big))
+        (repo / ".gitignore").write_text(".private/\n", encoding="utf-8")
+        path, err = protocol.resolve_proposal_path(str(f))
+        self.assertIsNone(err)
+        self.assertEqual(path, real / ".private" / "duo-diff-edit" / "docs" / "a.md")
 
-        link = self.base / "req-link"
-        link.symlink_to(req)
-        self.assertIsNone(protocol.read_request_file(link))
+        ok, err = protocol.resolve_proposal_path(str(f), str(repo / ".private" / "me" / "a.md"))
+        self.assertIsNone(err)
+        self.assertEqual(ok, real / ".private" / "me" / "a.md")
 
-        old = time.time() - protocol.STALE_AFTER - 5
-        os.utime(req, (old, old))
-        self.assertEqual(protocol.read_request_file(req), {"stale": True, "reqs": []})
+        for bad in (str(repo / "a.proposal.md"), str(repo / ".private"), str(repo / ".private" / ".." / "x.md"),
+                    "/tmp/elsewhere.md", str(repo / ".private" / "bad\nname.md")):
+            p, err = protocol.resolve_proposal_path(str(f), bad)
+            self.assertIsNone(p, bad)
+            self.assertTrue(err, bad)
 
-    def test_busy_staleness(self):
-        sig = self.base / "busy"
-        sig.write_text("", encoding="utf-8")
-        self.assertTrue(protocol.is_busy(sig))
-        old = time.time() - protocol.BUSY_STALE - 10
-        os.utime(sig, (old, old))
-        self.assertFalse(protocol.is_busy(sig))
+        # A symlink anywhere below the project root is refused (it could point outside the work tree)
+        outside = self.base / "outside"
+        outside.mkdir()
+        (repo / ".private" / "link").parent.mkdir(parents=True, exist_ok=True)
+        (repo / ".private" / "link").symlink_to(outside)
+        p, err = protocol.resolve_proposal_path(str(f), str(repo / ".private" / "link" / "a.md"))
+        self.assertIsNone(p)
+        self.assertIn("symlink", err)
+
+        # The proposal is created as a private copy (directories 0700, file 0600)
+        protocol.ensure_proposal(str(f), path)
+        self.assertEqual(path.read_text(encoding="utf-8"), "x\n")
+        self.assertEqual(os.stat(path).st_mode & 0o777, 0o600)
+        self.assertEqual(os.stat(path.parent).st_mode & 0o777, 0o700)
+        self.assertEqual(os.stat(path.parent.parent).st_mode & 0o777, 0o700)
+
+    def test_proposal_path_outside_git(self):
+        d = self.base / "plain"
+        d.mkdir()
+        f = d / "n.md"
+        f.write_text("y\n", encoding="utf-8")
+        path, err = protocol.resolve_proposal_path(str(f))
+        self.assertIsNone(err)
+        self.assertEqual(path, pathlib.Path(os.path.realpath(d)) / ".private" / "duo-diff-edit" / "n.md")
+
+    def test_session_json_argument(self):
+        s = protocol.parse_session_json('{"app":"claude","label":"Claude","pid":12,"url":"file:///etc/passwd"}')
+        self.assertEqual(s["label"], "Claude")
+        self.assertEqual(s["pid"], 12)
+        self.assertNotIn("url", s)
+        self.assertIsNone(protocol.parse_session_json("{not json"))
+        self.assertIsNone(protocol.parse_session_json('"just a string"'))
+        self.assertIsNone(protocol.parse_session_json("{}" + " " * protocol.MAX_SESSION_BYTES))
 
     def test_emit_event(self):
         ev = self.base / "events" / "saves"
@@ -242,39 +275,6 @@ class ProtocolTest(unittest.TestCase):
         # Substring fallback still works when no caption segment matches exactly
         self.assertEqual(raised({"window_title": "Job", "resource_class": "code"}),
                          "CV.md - JobHunt2026 - Visual Studio Code")
-
-    def test_mailbox_session_lines(self):
-        mdir = self.base / "mailbox"
-        mdir.mkdir()
-        # 1. `session <json>` paired with preceding `pair <abs_path>`
-        req1 = mdir / "req1"
-        req1.write_text(
-            'pair /home/simon/Projects/doc.md\n'
-            'session {"app":"antigravity","label":"Antigravity (VS Code)","window_title":"Projects","resource_class":"code","url":"file:///etc/passwd"}\n',
-            encoding="utf-8",
-        )
-        p1 = protocol.read_request_file(req1)
-        self.assertIsNotNone(p1)
-        self.assertEqual(p1["reqs"], [("pair", "/home/simon/Projects/doc.md")])
-        self.assertIn("/home/simon/Projects/doc.md", p1["sessions"])
-        s1 = p1["sessions"]["/home/simon/Projects/doc.md"]
-        self.assertEqual(s1["label"], "Antigravity (VS Code)")
-        self.assertEqual(s1["resource_class"], "code")
-        self.assertNotIn("url", s1)  # disallowed file:// scheme stripped
-
-        # 2. Standalone `session <abs_path> <json>` (including spaces in path) + invalid lines ignored
-        req2 = mdir / "req2"
-        req2.write_text(
-            'session /home/simon/My Docs/notes.md {"app":"claude","label":"Claude","pid":1234}\n'
-            'session relative/path.md {"label":"Ignored"}\n'
-            'session /home/simon/bad.md {not-json\n',
-            encoding="utf-8",
-        )
-        p2 = protocol.read_request_file(req2)
-        self.assertIsNotNone(p2)
-        self.assertEqual(p2["reqs"], [])
-        self.assertEqual(list(p2["sessions"].keys()), ["/home/simon/My Docs/notes.md"])
-        self.assertEqual(p2["sessions"]["/home/simon/My Docs/notes.md"]["pid"], 1234)
 
     def test_preview_markdown_line_mapping(self):
         md = (
