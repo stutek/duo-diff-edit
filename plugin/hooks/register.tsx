@@ -66,9 +66,10 @@ const lastFiles = async ($: EngineInterface): Promise<Paths> => {
 }
 
 // The skill a click starts (userConfig "skill", set in /config), run as "/<skill> <path>"; only a plain path goes with
-// it (no whitespace or quotes, which a decoded link could carry as instructions to the skill).
+// it (no quotes or backticks; spaces are fine and the path then goes in double quotes, so the skill sees one path;
+// a path with control characters never gets a button).
 const SKILL = /^[\w.-]+(:[\w.-]+)?$/
-const PLAIN = /^[^\s"'`]+$/
+const PLAIN = /^[^"'`]+$/
 
 export const register: Register = (on, options) => {
   const skill = String(options?.skill ?? '').trim().replace(/^\//, '')
@@ -96,8 +97,8 @@ export const register: Register = (on, options) => {
     const open = async (abs: string) => {
       if (!skill) return void await $.ui.toast('Duo Diff Edit: no skill is set for the 🖋️🖋️ click; set "skill" in /config (e.g. duo-diff-edit:duo-diff-edit)')
       if (!SKILL.test(skill)) return void await $.ui.toast(`Duo Diff Edit: "${skill}" is not a skill name; set it in /config`)
-      if (!PLAIN.test(abs)) return void await $.ui.toast('Duo Diff Edit: the skill was not started: the path has spaces or quotes')
-      await $.command.run({ command: skill, args: abs })   // as the person typing "/<skill> <path>"
+      if (!PLAIN.test(abs)) return void await $.ui.toast('Duo Diff Edit: the skill was not started: the path has quotes')
+      await $.command.run({ command: skill, args: /\s/.test(abs) ? `"${abs}"` : abs })   // as the person typing "/<skill> <path>"
     }
 
     // No full path on hover: the Visual Studio Code surface (Claude Code 2.1.318) ignores a Box's hover and position,

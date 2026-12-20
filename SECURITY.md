@@ -28,7 +28,7 @@ Processes of the same user are trusted, as they are for any local editor.
 
 ## The plugin for Claude Code
 
-The **🖋️🖋️** band writes no file. A click only starts the skill set in `/config` as `/<skill> <absolute path>`, for existing files named in the agent's last answer: paths with control characters get no button, a path with whitespace or quotes starts nothing, and a skill option that is not a skill name starts nothing. Without a valid skill a click shows a notice.
+The **🖋️🖋️** band writes no file. A click only starts the skill set in `/config` as `/<skill> <absolute path>`, for existing files named in the agent's last answer: paths with control characters get no button, a path with quotes or backticks starts nothing (a path with spaces is passed in double quotes), and a skill option that is not a skill name starts nothing. Without a valid skill a click shows a notice.
 
 ## Releases
 

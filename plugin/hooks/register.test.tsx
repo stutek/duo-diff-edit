@@ -138,9 +138,8 @@ test('band: with the skill option a click also starts that skill for the file', 
   expect(w.written).toEqual([])
   expect(w.prompts).toEqual(['/turbo-pregled /home/me/project/a.md'])
 
-  await band.press({ key: 'diff:/home/me/project/b c.md' })   // a decoded link may carry words: no prompt for it
-  expect(w.prompts.length).toBe(1)
-  expect(w.toasts.at(-1)).toContain('the path has spaces or quotes')
+  await band.press({ key: 'diff:/home/me/project/b c.md' })   // spaces: the path goes in double quotes, as one path
+  expect(w.prompts).toEqual(['/turbo-pregled /home/me/project/a.md', '/turbo-pregled "/home/me/project/b c.md"'])
   await band.unmount()
 })
 

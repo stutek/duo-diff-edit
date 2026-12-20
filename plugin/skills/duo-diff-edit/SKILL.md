@@ -80,4 +80,4 @@ A 🖋️🖋️ click starts a skill with the file's path as its argument, as i
 
   Edit $ARGUMENTS together with the user, following the duo-diff-edit:duo-diff-edit skill.
   ```
-  Then set `skill` to `turbo`. A skill name is letters, digits, `.`, `_`, `-`, with one optional `plugin:` prefix; anything else, or a path with spaces or quotes, makes the click start nothing and say why.
+  Then set `skill` to `turbo`. A skill name is letters, digits, `.`, `_`, `-`, with one optional `plugin:` prefix; anything else, or a path with quotes, makes the click start nothing and say why.
