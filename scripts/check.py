@@ -39,6 +39,18 @@ step('meld syntax', [
     root / 'meld' / 'preview.py',
     root / 'meld' / 'duo_meld.py',
 ])
+# VS Code launcher extension: the manifest declares the command and menus, the script parses
+vs = json.loads((root / 'vscode' / 'package.json').read_text(encoding='utf-8'))
+if [c['command'] for c in vs['contributes']['commands']] != ['duoDiffEdit.open']:
+    sys.exit('check failed: vscode/package.json must declare exactly the command duoDiffEdit.open')
+for menu in ('explorer/context', 'editor/title/context'):
+    if not any(m['command'] == 'duoDiffEdit.open' for m in vs['contributes']['menus'].get(menu, [])):
+        sys.exit(f'check failed: vscode/package.json lacks duoDiffEdit.open in menu {menu}')
+node = shutil.which('node')
+if not node:
+    sys.exit('check failed: no node to syntax-check vscode/extension.js')
+step('vscode extension syntax', [node, '--check', root / 'vscode' / 'extension.js'])
+
 step('meld unit tests', [sys.executable, root / 'test' / 'meld.test.py'])
 
 claude = os.environ.get('CLAUDE') or shutil.which('claude')

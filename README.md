@@ -80,7 +80,15 @@ python3 meld/duo_meld.py --install-desktop
 
 Use the system Python: a project's virtual environment may lack the GTK bindings (`gi`). Flags: `--session <json>` (the agent's session reference), `--proposal <path>` (inside the project's git-ignored `.private/`), `--writable-proposal`, `--two-pane`, `--no-preview`, `--install-desktop`. With `--session` or `--proposal`, give exactly one file. A refused argument exits with status 2.
 
-### 4. Plugin for Claude Code (optional)
+### 4. VS Code right-click menu (optional)
+
+`vscode/` is a tiny local extension (no dependencies, no build, no mailbox): one command, **Open in Duo Diff Edit**, in the Explorer, editor and editor-tab context menus and in the Command Palette. It starts `/usr/bin/python3 meld/duo_meld.py <file>`; a running window takes the file over. Duo Diff Edit reads the file on disk, so save first. Install by symlink, then run **Developer: Reload Window**:
+
+```bash
+ln -s "$PWD/vscode" ~/.vscode/extensions/stutek.duo-diff-edit-open-0.1.0
+```
+
+### 5. Plugin for Claude Code (optional)
 
 ```bash
 claude plugin marketplace add stutek/duo-diff-edit
