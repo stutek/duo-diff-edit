@@ -326,6 +326,16 @@ class ProtocolTest(unittest.TestCase):
         self.assertLessEqual(widths[0], 6.0)      # '#' stays compact
         self.assertGreater(widths[2], widths[1])  # prose column wider than short column
 
+    def test_table_pad_collapse_spans(self):
+        row = "| Datum        | Opis      |  Ure |"
+        # A row that fits the pane keeps its padding (aligned tables stay aligned)
+        self.assertEqual(protocol.table_pad_collapse_spans(row, 80), [])
+        # A row that would wrap shrinks runs of 2+ spaces before '|' to one space
+        self.assertEqual(protocol.table_pad_collapse_spans(row, 20), [(8, 15), (22, 27)])
+        # Unknown width collapses as before; prose is never touched
+        self.assertEqual(protocol.table_pad_collapse_spans(row, 0), [(8, 15), (22, 27)])
+        self.assertEqual(protocol.table_pad_collapse_spans("plain   | text", 5), [])
+
     def test_table_padding_adjustment(self):
         # Exact regression from line 24: inserting ", odobrila Albina" (+17 chars) shrinks
         # trailing cell padding 59 -> 42 so Left and Middle become byte-for-byte identical.

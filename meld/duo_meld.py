@@ -341,6 +341,7 @@ def build_classes():
             self._cursor_active: Dict[int, List[Tuple[Tuple[int, int], Tuple[int, int]]]] = {}
             self._pad_tags: List[Gtk.TextTag] = []
             self._pad_timers: Dict[int, int] = {}
+            self._pad_widths: Dict[int, int] = {}
             self._is_markdown = self.user_file.lower().endswith((".md", ".markdown"))
             self._md_headings: Dict[int, List[Tuple[int, int, str]]] = {}
             self._sticky_rows: Dict[int, List[Tuple[int, int, str]]] = {}
@@ -420,6 +421,7 @@ def build_classes():
                 self._pad_tags.append(ptag)
                 if self._is_markdown:
                     buf.connect("changed", self._schedule_pad_collapse, i)
+                    tv.connect("size-allocate", self._on_pad_size_allocate, i)
                 tv.connect("key-press-event", self._on_duo_key_press, i)
                 buf.connect("changed", self._schedule_word_colors)
                 buf.connect("mark-set", self._on_mark_set)
@@ -801,18 +803,26 @@ def build_classes():
             buf.remove_tag(ptag, buf.get_start_iter(), buf.get_end_iter())
             text = buf.get_text(buf.get_start_iter(), buf.get_end_iter(), True)
             self._md_headings[pane] = protocol.parse_markdown_headings(text)
+            tv = self.doc.textview[pane]
+            max_cols = 0
+            width = tv.get_visible_rect().width
+            metrics = tv.get_pango_context().get_metrics(None, None)
+            char_w = metrics.get_approximate_char_width() / Pango.SCALE
+            if width > 1 and char_w > 0:
+                max_cols = int(width / char_w)
+            self._pad_widths[pane] = width
             for line_no, line in enumerate(text.split("\n")):
-                if not line.lstrip().startswith("|"):
-                    continue
-                for m in re.finditer(r" {2,}(?=\|)", line):
-                    # Keep 1 normal-width space before '|'; visually collapse the rest
-                    s_col = m.start() + 1
-                    e_col = m.end()
+                # Only rows that would soft-wrap: an aligned table that fits keeps its padding
+                for s_col, e_col in protocol.table_pad_collapse_spans(line, max_cols):
                     if e_col > s_col:
                         s_it = buf.get_iter_at_line_offset(line_no, s_col)
                         e_it = buf.get_iter_at_line_offset(line_no, e_col)
                         buf.apply_tag(ptag, s_it, e_it)
-            self.doc.textview[pane].queue_draw()
+            tv.queue_draw()
+
+        def _on_pad_size_allocate(self, tv, _alloc, pane: int) -> None:
+            if tv.get_visible_rect().width != self._pad_widths.get(pane):
+                self._schedule_pad_collapse(None, pane)
 
         # --- Markdown sticky heading hierarchy (VS Code-style) -----------------
 
