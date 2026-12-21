@@ -514,7 +514,7 @@ def run_tests() -> int:
                     pump(0.1)
                     check(not wctrl.preview_button.get_active(), "preview: hiding preview unchecked header button")
 
-                # 17. Table padding rebalance + Ctrl+Shift+Alt+Right word staging + pad-collapse wrap fix + keymask reset
+                # 17. Table padding rebalance + Ctrl+Shift+Alt+Right word staging + table rows never wrap + keymask reset
                 pad_left = "| Preizkus ustreznosti, odobrila Albina" + (" " * 42) + "| Primerjava stroška in kakovosti na enem opravilu" + (" " * 84) + "| Objava pomočnika |\n"
                 pad_mid = "| Preizkus ustreznosti" + (" " * 59) + "| Primerjava stroška in kakovosti na enem opravilu" + (" " * 84) + "| Objava pomočnika |\n"
                 tab.textbuffer[0].set_text(pad_left.rstrip("\n"))
@@ -522,18 +522,20 @@ def run_tests() -> int:
                 tab.textbuffer[2].set_text(pad_mid.rstrip("\n"))
                 ctrl._persist_git_index()
                 tab.textbuffer[1].set_modified(False)
-                ctrl._refresh_table_pad_collapse(0)
-                ctrl._refresh_table_pad_collapse(1)
-                ctrl._refresh_table_pad_collapse(2)
+                ctrl._refresh_table_nowrap(0)
+                ctrl._refresh_table_nowrap(1)
+                ctrl._refresh_table_nowrap(2)
                 tab.refresh_comparison()
                 pump(0.2)
-                # Verify visual pad-collapse keeps all bytes intact for get_text(..., False)
+                # The table row (200+ chars, wider than the pane) stays one visual line with its padding
                 raw_mid = tab.textbuffer[1].get_text(tab.textbuffer[1].get_start_iter(), tab.textbuffer[1].get_end_iter(), False)
-                check(raw_mid == pad_mid.rstrip("\n"), "table-wrap: pad-collapse preserves 100% of space bytes for get_text(..., False)")
-                # Verify 83 of 84 padding spaces carry duo-pad-collapse tag
-                opravilu_end = pad_mid.index("opravilu") + len("opravilu")
-                pad_it = tab.textbuffer[1].get_iter_at_offset(opravilu_end + 1)
-                check(pad_it.has_tag(ctrl._pad_tags[1]), "table-wrap: excess padding spaces tagged duo-pad-collapse (size=1)")
+                check(raw_mid == pad_mid.rstrip("\n"), "table-wrap: table row text unchanged")
+                row_start = tab.textbuffer[1].get_start_iter()
+                check(row_start.has_tag(ctrl._table_tags[1]), "table-wrap: table row tagged duo-table-nowrap")
+                row_end = tab.textbuffer[1].get_end_iter()
+                y_start = tab.textview[1].get_iter_location(row_start).y
+                y_end = tab.textview[1].get_iter_location(row_end).y
+                check(y_start == y_end, f"table-wrap: table row wider than the pane does not soft-wrap (y {y_start} vs {y_end})")
                 # Step 1: Shift+Alt+Right accepts ', odobrila Albina' Left -> Middle and marks green for Ctrl+Shift+Alt+Right
                 check(ctrl.step_word(0, 1), "table-pad: step_word found ', odobrila Albina'")
                 check(ctrl.copy_word(0, 1, active_pane=0), "table-pad: copy_word succeeded")
@@ -936,9 +938,9 @@ def run_tests() -> int:
                 tab.textbuffer[1].set_text(sticky_md)
                 tab.textbuffer[2].set_text(sticky_md)
                 ctrl._persist_git_index()
-                ctrl._refresh_table_pad_collapse(0)
-                ctrl._refresh_table_pad_collapse(1)
-                ctrl._refresh_table_pad_collapse(2)
+                ctrl._refresh_table_nowrap(0)
+                ctrl._refresh_table_nowrap(1)
+                ctrl._refresh_table_nowrap(2)
                 tab.refresh_comparison()
                 wait_until(lambda: not tab.scheduler.tasks_pending())
                 pump(0.2)

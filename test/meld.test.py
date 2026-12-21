@@ -326,24 +326,17 @@ class ProtocolTest(unittest.TestCase):
         self.assertLessEqual(widths[0], 6.0)      # '#' stays compact
         self.assertGreater(widths[2], widths[1])  # prose column wider than short column
 
-    def test_table_pad_collapse_spans(self):
-        row = "| Datum        | Opis      |  Ure |"
-        # A row that fits the pane keeps its padding (aligned tables stay aligned)
-        self.assertEqual(protocol.table_pad_collapse_spans(row, 80), [])
-        # A row that would wrap shrinks runs of 2+ spaces before '|' to one space
-        self.assertEqual(protocol.table_pad_collapse_spans(row, 20), [(8, 15), (22, 27)])
-        # Unknown width collapses as before; prose is never touched
-        self.assertEqual(protocol.table_pad_collapse_spans(row, 0), [(8, 15), (22, 27)])
-        self.assertEqual(protocol.table_pad_collapse_spans("plain   | text", 5), [])
-
-    def test_table_pad_collapse_lines_per_table(self):
-        short = "| a  | b |"
-        long_ = "| a longer row  | b |"
-        text = "\n".join([short, long_, "", "prose", short])
-        # Pane fits every row: nothing collapses
-        self.assertEqual(protocol.table_pad_collapse_lines(text, 40), [])
-        # Second row wraps: both rows of the first table collapse, the second table keeps its padding
-        self.assertEqual(protocol.table_pad_collapse_lines(text, 15), [(0, 4, 5), (1, 15, 16)])
+    def test_markdown_table_lines(self):
+        text = "\n".join([
+            "| Datum        | Opis |",   # 0 table
+            "| ------------ | ---: |",   # 1 table
+            "prose with a | pipe",      # 2 not a row
+            "```",                      # 3 fence
+            "| inside code |",          # 4 code, not a table
+            "```",                      # 5
+            "  | indented row |",       # 6 table
+        ])
+        self.assertEqual(protocol.markdown_table_lines(text), [0, 1, 6])
 
     def test_table_padding_adjustment(self):
         # Exact regression from line 24: inserting ", odobrila Albina" (+17 chars) shrinks

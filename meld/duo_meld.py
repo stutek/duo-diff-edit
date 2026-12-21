@@ -339,9 +339,8 @@ def build_classes():
             self._transfer_depth = 0
             self._last_step: Optional[Tuple[Tuple[int, int], int]] = None
             self._cursor_active: Dict[int, List[Tuple[Tuple[int, int], Tuple[int, int]]]] = {}
-            self._pad_tags: List[Gtk.TextTag] = []
-            self._pad_timers: Dict[int, int] = {}
-            self._pad_widths: Dict[int, int] = {}
+            self._table_tags: List[Gtk.TextTag] = []
+            self._table_timers: Dict[int, int] = {}
             self._is_markdown = self.user_file.lower().endswith((".md", ".markdown"))
             self._md_headings: Dict[int, List[Tuple[int, int, str]]] = {}
             self._sticky_rows: Dict[int, List[Tuple[int, int, str]]] = {}
@@ -414,14 +413,12 @@ def build_classes():
                         underline=Pango.Underline.DOUBLE,
                     )
                 )
-                # Collapse excess Markdown table-alignment spaces visually (size=1 Pango unit ≈ 0 px,
-                # invisible=False) so UAX #14 never orphans words before 60-90 spaces while every byte
-                # stays 100% intact for get_text(..., False), diff, chunk copy, save, and git staging.
-                ptag = buf.create_tag("duo-pad-collapse", size=1)
-                self._pad_tags.append(ptag)
+                # Markdown table rows never soft-wrap (the pane scrolls sideways instead), so a table
+                # padded for plain-text reading stays aligned at any pane width; prose still wraps.
+                ttag = buf.create_tag("duo-table-nowrap", wrap_mode=Gtk.WrapMode.NONE)
+                self._table_tags.append(ttag)
                 if self._is_markdown:
-                    buf.connect("changed", self._schedule_pad_collapse, i)
-                    tv.connect("size-allocate", self._on_pad_size_allocate, i)
+                    buf.connect("changed", self._schedule_table_nowrap, i)
                 tv.connect("key-press-event", self._on_duo_key_press, i)
                 buf.connect("changed", self._schedule_word_colors)
                 buf.connect("mark-set", self._on_mark_set)
@@ -524,10 +521,10 @@ def build_classes():
             if self._recovery_timer is not None and ctx.find_source_by_id(self._recovery_timer) is not None:
                 GLib.source_remove(self._recovery_timer)
                 self._recovery_timer = None
-            for tid in list(self._pad_timers.values()):
+            for tid in list(self._table_timers.values()):
                 if ctx.find_source_by_id(tid) is not None:
                     GLib.source_remove(tid)
-            self._pad_timers.clear()
+            self._table_timers.clear()
             for tid in self._timers:
                 if ctx.find_source_by_id(tid) is not None:
                     GLib.source_remove(tid)
@@ -780,48 +777,36 @@ def build_classes():
                 it = nxt
             return rects
 
-        def _schedule_pad_collapse(self, _buf, pane: int) -> None:
+        def _schedule_table_nowrap(self, _buf, pane: int) -> None:
             if not self._is_markdown:
                 return
             ctx = GLib.MainContext.default()
-            prev = self._pad_timers.pop(pane, None)
+            prev = self._table_timers.pop(pane, None)
             if prev is not None and ctx.find_source_by_id(prev) is not None:
                 GLib.source_remove(prev)
 
             def _run():
-                self._pad_timers.pop(pane, None)
-                self._refresh_table_pad_collapse(pane)
+                self._table_timers.pop(pane, None)
+                self._refresh_table_nowrap(pane)
                 return False
 
-            self._pad_timers[pane] = GLib.timeout_add(120, _run)
+            self._table_timers[pane] = GLib.timeout_add(120, _run)
 
-        def _refresh_table_pad_collapse(self, pane: int) -> None:
-            if not self._is_markdown or pane >= len(self._pad_tags):
+        def _refresh_table_nowrap(self, pane: int) -> None:
+            """Re-tag Markdown table rows as no-wrap and re-parse headings for the sticky header."""
+            if not self._is_markdown or pane >= len(self._table_tags):
                 return
             buf = self.doc.textbuffer[pane]
-            ptag = self._pad_tags[pane]
-            buf.remove_tag(ptag, buf.get_start_iter(), buf.get_end_iter())
+            ttag = self._table_tags[pane]
+            buf.remove_tag(ttag, buf.get_start_iter(), buf.get_end_iter())
             text = buf.get_text(buf.get_start_iter(), buf.get_end_iter(), True)
             self._md_headings[pane] = protocol.parse_markdown_headings(text)
-            tv = self.doc.textview[pane]
-            max_cols = 0
-            width = tv.get_visible_rect().width
-            metrics = tv.get_pango_context().get_metrics(None, None)
-            char_w = metrics.get_approximate_char_width() / Pango.SCALE
-            if width > 1 and char_w > 0:
-                max_cols = int(width / char_w)
-            self._pad_widths[pane] = width
-            # Per table: one that fits keeps its padding; one that would soft-wrap collapses whole
-            for line_no, s_col, e_col in protocol.table_pad_collapse_lines(text, max_cols):
-                if e_col > s_col:
-                    s_it = buf.get_iter_at_line_offset(line_no, s_col)
-                    e_it = buf.get_iter_at_line_offset(line_no, e_col)
-                    buf.apply_tag(ptag, s_it, e_it)
-            tv.queue_draw()
-
-        def _on_pad_size_allocate(self, tv, _alloc, pane: int) -> None:
-            if tv.get_visible_rect().width != self._pad_widths.get(pane):
-                self._schedule_pad_collapse(None, pane)
+            for line_no in protocol.markdown_table_lines(text):
+                s_it = buf.get_iter_at_line(line_no)
+                e_it = s_it.copy()
+                e_it.forward_line()  # wrap-mode is a paragraph attribute: cover the whole line
+                buf.apply_tag(ttag, s_it, e_it)
+            self.doc.textview[pane].queue_draw()
 
         # --- Markdown sticky heading hierarchy (VS Code-style) -----------------
 
@@ -1061,7 +1046,7 @@ def build_classes():
             self.recovered_on_load = True
             self.doc.refresh_comparison()
             if self._is_markdown:
-                self._refresh_table_pad_collapse(self.pane_working)
+                self._refresh_table_nowrap(self.pane_working)
             if self._on_working_changed is not None:
                 self._on_working_changed(self)
             return False
@@ -1126,7 +1111,7 @@ def build_classes():
             for i in range(self.doc.num_panes):
                 self._apply_language(self.doc.textbuffer[i])
                 if self._is_markdown:
-                    self._refresh_table_pad_collapse(i)
+                    self._refresh_table_nowrap(i)
             return False
 
         def _connect_buffer_handlers(self) -> None:

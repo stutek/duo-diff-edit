@@ -746,42 +746,20 @@ def diff_words(lines_a: List[str], lines_b: List[str]) -> List[dict]:
     return changes
 
 
-def table_pad_collapse_spans(line: str, max_cols: int) -> List[Tuple[int, int]]:
-    """Column spans of excess table padding to shrink visually in a Markdown table row.
+def markdown_table_lines(text: str) -> List[int]:
+    """0-based numbers of Markdown table rows (lines starting with `|`) outside fenced code.
 
-    A row that fits the pane (`len(line) <= max_cols`) keeps its padding, so an aligned table
-    stays aligned; only a row that would soft-wrap gets its runs of 2+ spaces before `|` shrunk
-    to one space, so wrapping never orphans words. `max_cols <= 0` (width unknown) collapses.
+    The editor shows these rows without soft wrap, so a table padded for plain-text reading
+    stays aligned at any pane width.
     """
-    if not line.lstrip().startswith("|"):
-        return []
-    if max_cols > 0 and len(line) <= max_cols:
-        return []
-    return [(m.start() + 1, m.end()) for m in re.finditer(r" {2,}(?=\|)", line)]
-
-
-def table_pad_collapse_lines(text: str, max_cols: int) -> List[Tuple[int, int, int]]:
-    """(line, start column, end column) spans of table padding to shrink, decided per table.
-
-    A table is a run of consecutive lines starting with `|`. If its widest row fits the pane,
-    every row keeps its padding, so the columns stay aligned; if any row would soft-wrap, every
-    row is collapsed alike, so the table never mixes padded and shrunk rows.
-    """
-    lines = text.split("\n")
-    out: List[Tuple[int, int, int]] = []
-    i = 0
-    while i < len(lines):
-        if not lines[i].lstrip().startswith("|"):
-            i += 1
-            continue
-        j = i
-        while j < len(lines) and lines[j].lstrip().startswith("|"):
-            j += 1
-        widest = max(len(lines[k]) for k in range(i, j))
-        if max_cols <= 0 or widest > max_cols:
-            for k in range(i, j):
-                out.extend((k, s, e) for s, e in table_pad_collapse_spans(lines[k], 0))
-        i = j
+    out: List[int] = []
+    fence = False
+    for i, line in enumerate(text.split("\n")):
+        s = line.lstrip()
+        if s.startswith(("```", "~~~")):
+            fence = not fence
+        elif not fence and s.startswith("|"):
+            out.append(i)
     return out
 
 
