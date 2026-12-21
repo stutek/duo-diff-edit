@@ -336,6 +336,15 @@ class ProtocolTest(unittest.TestCase):
         self.assertEqual(protocol.table_pad_collapse_spans(row, 0), [(8, 15), (22, 27)])
         self.assertEqual(protocol.table_pad_collapse_spans("plain   | text", 5), [])
 
+    def test_table_pad_collapse_lines_per_table(self):
+        short = "| a  | b |"
+        long_ = "| a longer row  | b |"
+        text = "\n".join([short, long_, "", "prose", short])
+        # Pane fits every row: nothing collapses
+        self.assertEqual(protocol.table_pad_collapse_lines(text, 40), [])
+        # Second row wraps: both rows of the first table collapse, the second table keeps its padding
+        self.assertEqual(protocol.table_pad_collapse_lines(text, 15), [(0, 4, 5), (1, 15, 16)])
+
     def test_table_padding_adjustment(self):
         # Exact regression from line 24: inserting ", odobrila Albina" (+17 chars) shrinks
         # trailing cell padding 59 -> 42 so Left and Middle become byte-for-byte identical.

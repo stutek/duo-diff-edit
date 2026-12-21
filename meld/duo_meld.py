@@ -811,13 +811,12 @@ def build_classes():
             if width > 1 and char_w > 0:
                 max_cols = int(width / char_w)
             self._pad_widths[pane] = width
-            for line_no, line in enumerate(text.split("\n")):
-                # Only rows that would soft-wrap: an aligned table that fits keeps its padding
-                for s_col, e_col in protocol.table_pad_collapse_spans(line, max_cols):
-                    if e_col > s_col:
-                        s_it = buf.get_iter_at_line_offset(line_no, s_col)
-                        e_it = buf.get_iter_at_line_offset(line_no, e_col)
-                        buf.apply_tag(ptag, s_it, e_it)
+            # Per table: one that fits keeps its padding; one that would soft-wrap collapses whole
+            for line_no, s_col, e_col in protocol.table_pad_collapse_lines(text, max_cols):
+                if e_col > s_col:
+                    s_it = buf.get_iter_at_line_offset(line_no, s_col)
+                    e_it = buf.get_iter_at_line_offset(line_no, e_col)
+                    buf.apply_tag(ptag, s_it, e_it)
             tv.queue_draw()
 
         def _on_pad_size_allocate(self, tv, _alloc, pane: int) -> None:

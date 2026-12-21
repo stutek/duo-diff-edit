@@ -760,6 +760,31 @@ def table_pad_collapse_spans(line: str, max_cols: int) -> List[Tuple[int, int]]:
     return [(m.start() + 1, m.end()) for m in re.finditer(r" {2,}(?=\|)", line)]
 
 
+def table_pad_collapse_lines(text: str, max_cols: int) -> List[Tuple[int, int, int]]:
+    """(line, start column, end column) spans of table padding to shrink, decided per table.
+
+    A table is a run of consecutive lines starting with `|`. If its widest row fits the pane,
+    every row keeps its padding, so the columns stay aligned; if any row would soft-wrap, every
+    row is collapsed alike, so the table never mixes padded and shrunk rows.
+    """
+    lines = text.split("\n")
+    out: List[Tuple[int, int, int]] = []
+    i = 0
+    while i < len(lines):
+        if not lines[i].lstrip().startswith("|"):
+            i += 1
+            continue
+        j = i
+        while j < len(lines) and lines[j].lstrip().startswith("|"):
+            j += 1
+        widest = max(len(lines[k]) for k in range(i, j))
+        if max_cols <= 0 or widest > max_cols:
+            for k in range(i, j):
+                out.extend((k, s, e) for s, e in table_pad_collapse_spans(lines[k], 0))
+        i = j
+    return out
+
+
 def table_padding_adjustment(
     src_line: str,
     dst_line: str,
