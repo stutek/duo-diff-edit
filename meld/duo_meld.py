@@ -29,7 +29,10 @@ import sys
 import time
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-import gi
+if sys.platform == "win32":
+    os.environ.setdefault("PANGOCAIRO_BACKEND", "fontconfig")  # as Meld itself sets it, before Pango loads
+
+import gi  # noqa: E402
 
 gi.require_version("Gdk", "3.0")
 gi.require_version("Gtk", "3.0")
@@ -61,6 +64,11 @@ def _rgb(hex_colour: str) -> Tuple[float, float, float]:
 # Set Wayland app_id / X11 WM_CLASS immediately before any GTK/GDK display init
 GLib.set_prgname(APP_ID)
 Gdk.set_program_class(APP_ID)
+
+if protocol.IS_WINDOWS:
+    import duo_win32
+
+    duo_win32.set_app_id(APP_ID)
 
 _BOOTSTRAPPED = False
 
@@ -202,15 +210,21 @@ def jump_to_agent_session(session: Dict[str, Any]) -> bool:
       1. Safe deep-link URLs (vscode://, claude://, antigravity://, cursor://, https://)
       2. KDE Plasma 6 KWin window raise via qdbus6 (matching pid, resource_class, window_title)
       3. X11 wmctrl fallback (no shell execution; strictly argv lists).
+      4. Windows: the default handler for the URL, else the best-matching window (duo_win32.py).
     """
     acted = False
     url = session.get("url")
     if url and protocol.is_safe_jump_url(url):
         try:
-            Gio.AppInfo.launch_default_for_uri(url, None)
+            if protocol.IS_WINDOWS:
+                os.startfile(url)
+            else:
+                Gio.AppInfo.launch_default_for_uri(url, None)
             acted = True
-        except GLib.Error:
+        except (GLib.Error, OSError):
             pass
+    if protocol.IS_WINDOWS:
+        return acted or duo_win32.raise_agent_window(session)
 
     script = protocol.build_kwin_raise_script(session)
     if script and sys.platform == "linux" and os.environ.get("DBUS_SESSION_BUS_ADDRESS") and shutil.which("qdbus6"):
@@ -268,6 +282,11 @@ def build_classes():
     from meld.filediff import FileDiff
     from meld.matchers.diffutil import consume_blank_lines, reverse_chunk
     from meld.meldapp import MeldApp
+    try:
+        from meld.meldbuffer import MeldBufferState  # Meld 3.24: reset() also takes the load state
+        reset_args = (MeldBufferState.LOAD_FINISHED,)
+    except ImportError:
+        reset_args = ()
     from meld.meldwindow import MeldWindow
 
     # Scale chunk arrows to 12 px so narrower 13 px action gutters fit them without clipping
@@ -510,7 +529,7 @@ def build_classes():
             self._timers.append(GLib.timeout_add(400, self._poll_proposal))
             self._timers.append(GLib.timeout_add(600, self._poll_session))
             if self.pane_git is not None:
-                self._timers.append(GLib.timeout_add(1000, self._poll_git_index))
+                self._timers.append(GLib.timeout_add(3000 if protocol.IS_WINDOWS else 1000, self._poll_git_index))
             doc.connect("destroy", self._on_destroy)
 
         def _on_destroy(self, *_args) -> None:
@@ -1140,7 +1159,7 @@ def build_classes():
             if self.pane_git is not None and self.git_shadow is not None:
                 idx_text, idx_hash = protocol.git_index_text(self.git_root, self.git_rel)
                 self._last_git_hash = idx_hash
-                protocol.atomic_write_private(self.git_shadow, idx_text)
+                protocol.atomic_write_private(self.git_shadow, protocol.eol_like(self.user_file, idx_text))
                 gfiles.append(Gio.File.new_for_path(str(self.git_shadow)))
             self.doc.set_files(gfiles)
             self._apply_pane_labels()
@@ -1324,20 +1343,34 @@ def build_classes():
             self.proposal_path = proposal_path
             _ensure_proposal(self.user_file, proposal_path)
             if buf.data:
-                buf.data.reset(Gio.File.new_for_path(str(proposal_path)))
+                buf.data.reset(Gio.File.new_for_path(str(proposal_path)), *reset_args)
+                self._detect_line_ends(buf.data.sourcefile)
             self._last_proposal_sig = None
             self._poll_proposal()
             self._apply_pane_labels()
 
+        def _detect_line_ends(self, sourcefile: GtkSource.File) -> None:
+            """Let a new source file learn its line ends; without a load it claims \\n, and Meld then says they differ."""
+            scratch = GtkSource.Buffer()  # the loader holds no reference to it, _done does
+            loader = GtkSource.FileLoader.new(scratch, sourcefile)
+
+            def _done(_loader, result, _scratch=scratch):
+                try:
+                    _loader.load_finish(result)
+                except GLib.Error:
+                    pass  # gone or unreadable: the next poll of the proposal deals with it
+
+            loader.load_async(GLib.PRIORITY_HIGH, None, None, None, _done)
+
         def _poll_git_index(self) -> bool:
             if self.pane_git is None or not self.git_root or not self.git_rel:
                 return False
-            idx_text, idx_hash = protocol.git_index_text(self.git_root, self.git_rel)
-            if idx_hash == self._last_git_hash:
+            if protocol.git_index_hash(self.git_root, self.git_rel) == self._last_git_hash:
                 return True
+            idx_text, idx_hash = protocol.git_index_text(self.git_root, self.git_rel)
             self._last_git_hash = idx_hash
             if self.git_shadow is not None:
-                protocol.atomic_write_private(self.git_shadow, idx_text)
+                protocol.atomic_write_private(self.git_shadow, protocol.eol_like(self.user_file, idx_text))
             self._silent_replace_buffer(self.pane_git, idx_text)
             return True
 
@@ -1362,7 +1395,7 @@ def build_classes():
         def _persist_proposal(self) -> None:
             buf = self.doc.textbuffer[self.pane_proposal]
             text = _buffer_text(buf)
-            protocol.atomic_write_private(self.proposal_path, text)
+            protocol.atomic_write_private(self.proposal_path, protocol.eol_like(self.user_file, text))
             self._last_proposal_sig = _file_sig(self.proposal_path)
             buf.set_modified(False)
             if buf.data:
@@ -1378,7 +1411,7 @@ def build_classes():
                 return False
             self._last_git_hash = new_hash
             if self.git_shadow is not None:
-                protocol.atomic_write_private(self.git_shadow, text)
+                protocol.atomic_write_private(self.git_shadow, protocol.eol_like(self.user_file, text))
             buf.set_modified(False)
             if buf.data:
                 buf.data.update_mtime()
@@ -1399,7 +1432,7 @@ def build_classes():
                 return False
             self._last_git_hash = new_hash
             if self.git_shadow is not None:
-                protocol.atomic_write_private(self.git_shadow, merged)
+                protocol.atomic_write_private(self.git_shadow, protocol.eol_like(self.user_file, merged))
             self._silent_replace_buffer(self.pane_git, merged)
             first = min(s[0] for s in spans)
             last = max(s[1] for s in spans)
@@ -1416,7 +1449,7 @@ def build_classes():
                 return False
             self._last_git_hash = new_hash
             if self.git_shadow is not None:
-                protocol.atomic_write_private(self.git_shadow, work_txt)
+                protocol.atomic_write_private(self.git_shadow, protocol.eol_like(self.user_file, work_txt))
             self._silent_replace_buffer(self.pane_git, work_txt)
             lines = max(1, self.doc.textbuffer[self.pane_working].get_line_count())
             protocol.emit_event(f"STAGE 1-{lines}", self.user_file)
@@ -2062,6 +2095,9 @@ def build_classes():
             self.preview_button = Gtk.ToggleButton(label="👁 Preview")
             self.preview_button.set_tooltip_text("Toggle synced Markdown preview window (Ctrl+Shift+V)")
             self.preview_button.connect("toggled", self._on_preview_toggled)
+            if protocol.IS_WINDOWS and not md_preview.webkit_available():
+                self.preview_button.set_sensitive(False)
+                self.preview_button.set_tooltip_text("The Markdown preview needs WebKit2GTK, which Windows does not have")
 
             self.agent_jump_button = Gtk.Button(label="↗ Agent")
             self.agent_jump_button.set_no_show_all(True)
@@ -2429,6 +2465,9 @@ def main(argv: Optional[List[str]] = None) -> int:
         print(f"duo_meld.py: {exc}", file=sys.stderr)
         return 2
 
+    if opts.install_desktop and protocol.IS_WINDOWS:
+        print("duo_meld.py: --install-desktop is for Linux; on Windows pin the running window to the taskbar", file=sys.stderr)
+        return 2
     if opts.install_desktop:
         _install_desktop()
         return 0
@@ -2451,13 +2490,18 @@ def main(argv: Optional[List[str]] = None) -> int:
         app.quit()
         return False
 
-    try:
-        from gi.repository import GLibUnix
-        GLibUnix.signal_add(GLib.PRIORITY_DEFAULT, signal.SIGINT, _graceful_exit)
-        GLibUnix.signal_add(GLib.PRIORITY_DEFAULT, signal.SIGTERM, _graceful_exit)
-    except (ImportError, AttributeError):
-        GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGINT, _graceful_exit)
-        GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGTERM, _graceful_exit)
+    if protocol.IS_WINDOWS:
+        for sig in (signal.SIGINT, signal.SIGBREAK):  # Ctrl+C and Ctrl+Break in the console
+            signal.signal(sig, _graceful_exit)
+        GLib.timeout_add(500, lambda: True)  # Python runs its signal handlers only between GLib callbacks
+    else:
+        try:
+            from gi.repository import GLibUnix
+            GLibUnix.signal_add(GLib.PRIORITY_DEFAULT, signal.SIGINT, _graceful_exit)
+            GLibUnix.signal_add(GLib.PRIORITY_DEFAULT, signal.SIGTERM, _graceful_exit)
+        except (ImportError, AttributeError):
+            GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGINT, _graceful_exit)
+            GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGTERM, _graceful_exit)
     # Absolute paths, so the running instance (maybe another cwd) reads them right after a D-Bus hand-over.
     fwd = [*opts.files]
     if opts.proposal:

@@ -13,12 +13,32 @@ import pathlib
 import re
 import stat
 import subprocess
+import sys
+import time
 from typing import Any, Callable, Dict, List, Optional, Tuple
 from urllib.parse import urlparse
 
 MAX_EVENTS_BYTES = 1_000_000
 MAX_SESSION_BYTES = 16 * 1024
 SAFE_JUMP_SCHEMES = frozenset({"vscode", "vscode-insiders", "claude", "antigravity", "cursor", "https"})
+IS_WINDOWS = sys.platform == "win32"
+O_BINARY = getattr(os, "O_BINARY", 0)  # Windows would otherwise write \n as \r\n
+
+
+def _is_link(st: os.stat_result) -> bool:
+    """A symbolic link, or a Windows directory junction (which S_ISLNK does not report)."""
+    return stat.S_ISLNK(st.st_mode) or getattr(st, "st_reparse_tag", 0) == getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", -1)
+
+
+def _replace(src: pathlib.Path, dst: pathlib.Path) -> None:
+    """os.replace; Windows refuses it while another process (a virus scanner, the agent) holds the target open."""
+    for wait in (0.02, 0.05, 0.1, 0.2) if IS_WINDOWS else ():
+        try:
+            os.replace(src, dst)
+            return
+        except PermissionError:
+            time.sleep(wait)
+    os.replace(src, dst)
 
 
 def runtime_base() -> pathlib.Path:
@@ -52,20 +72,27 @@ def recovery_dir() -> pathlib.Path:
 def prepare_private_dir(path: pathlib.Path) -> Optional[str]:
     """Create or verify a user-private directory (0700, no symlink, owned by uid).
 
+    Windows has no such modes: there the directory must lie inside the user's profile, whose access
+    list keeps other users out and is inherited by everything created in it.
+
     Returns None when safe, or a human-readable refusal reason.
     """
+    if IS_WINDOWS:
+        home = pathlib.Path(os.path.realpath(pathlib.Path.home()))
+        if home not in pathlib.Path(os.path.realpath(path)).parents:
+            return f"{path} is not inside your user profile {home}"
     path.mkdir(parents=True, mode=0o700, exist_ok=True)
     try:
         st = os.lstat(path)
     except OSError as exc:
         return str(exc)
-    if stat.S_ISLNK(st.st_mode):
+    if _is_link(st):
         return f"{path} is a symlink"
     if not stat.S_ISDIR(st.st_mode):
         return f"{path} is not a directory"
     if hasattr(os, "getuid") and st.st_uid != os.getuid():
         return f"{path} is owned by another user"
-    if (st.st_mode & 0o077) != 0:
+    if not IS_WINDOWS and (st.st_mode & 0o077) != 0:
         try:
             os.chmod(path, 0o700)
             st = os.lstat(path)
@@ -76,6 +103,20 @@ def prepare_private_dir(path: pathlib.Path) -> Optional[str]:
     return None
 
 
+def _shadow_parts(p: pathlib.PurePath) -> Optional[Tuple[str, ...]]:
+    """The components of absolute path `p` below a private base, or None when it cannot be mapped safely."""
+    parts = p.parts[1:]
+    if not parts or ".." in parts:
+        return None
+    if isinstance(p, pathlib.PureWindowsPath):
+        if any(":" in part for part in parts):  # an alternate data stream (file.md:stream)
+            return None
+        # Keep the drive, so C:\\a.md and D:\\a.md never share a copy; `\\\\server\\share` becomes UNC/server/share
+        drive = p.drive.replace("\\", "/").strip("/")
+        return (drive[0].upper(),) + parts if p.drive.endswith(":") else ("UNC", *drive.split("/")) + parts
+    return parts
+
+
 def safe_under(base: pathlib.Path, target_file: str) -> Optional[pathlib.Path]:
     """Map an absolute user file path to a private shadow path under `base`."""
     if not target_file or any(ord(c) < 32 or ord(c) == 127 for c in target_file):
@@ -84,8 +125,8 @@ def safe_under(base: pathlib.Path, target_file: str) -> Optional[pathlib.Path]:
     if not p.is_absolute():
         return None
     # Strip leading root slash so joining stays strictly inside `base`; reject root `/` itself.
-    rel_parts = p.parts[1:]
-    if not rel_parts or ".." in rel_parts:
+    rel_parts = _shadow_parts(p)
+    if rel_parts is None:
         return None
     rel = pathlib.Path(*rel_parts)
     candidate = base / rel
@@ -147,6 +188,8 @@ def resolve_proposal_path(user_file: str, proposal: Optional[str] = None) -> Tup
         return None, f"proposal {cand} is not inside {private}/"
     if not rel.parts:
         return None, f"proposal {cand} is the {PRIVATE_DIR} directory itself"
+    if IS_WINDOWS and any(":" in part for part in rel.parts):
+        return None, f"proposal {cand} names an alternate data stream"
     cur = root
     for part in (PRIVATE_DIR, *rel.parts):
         cur = cur / part
@@ -156,7 +199,7 @@ def resolve_proposal_path(user_file: str, proposal: Optional[str] = None) -> Tup
             break
         except OSError as exc:
             return None, f"cannot check {cur}: {exc}"
-        if stat.S_ISLNK(st.st_mode):
+        if _is_link(st):
             return None, f"{cur} is a symlink"
         if cur != cand and not stat.S_ISDIR(st.st_mode):
             return None, f"{cur} is not a directory"
@@ -165,7 +208,7 @@ def resolve_proposal_path(user_file: str, proposal: Optional[str] = None) -> Tup
     if os.path.realpath(str(cand)) == os.path.realpath(os.path.abspath(user_file)):
         return None, "proposal must not be the user's file"
     if git_info(user_file):
-        code, _ = _run_git(str(root), ["check-ignore", "-q", "--no-index", "--", str(cand.relative_to(root))])
+        code, _ = _run_git(str(root), ["check-ignore", "-q", "--no-index", "--", cand.relative_to(root).as_posix()])
         if code != 0:
             return None, f"proposal {cand} is not git-ignored: add {PRIVATE_DIR}/ to .gitignore"
     return cand, None
@@ -184,12 +227,12 @@ def ensure_proposal(user_file: str, proposal_path: pathlib.Path) -> None:
         d.mkdir(mode=0o700)  # parents=True would ignore the mode for intermediate directories
     data = pathlib.Path(user_file).read_bytes() if os.path.exists(user_file) else b""
     tmp = proposal_path.with_name(f".{proposal_path.name}.{os.getpid()}.init")
-    fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC | O_BINARY, 0o600)
     try:
         os.write(fd, data)
     finally:
         os.close(fd)
-    os.replace(tmp, proposal_path)
+    _replace(tmp, proposal_path)
 
 
 def git_shadow_of(user_file: str, base: Optional[pathlib.Path] = None) -> Optional[pathlib.Path]:
@@ -374,6 +417,23 @@ def build_kwin_raise_script(session: Dict[str, Any]) -> Optional[str]:
     )
 
 
+def best_window(session: Dict[str, Any], windows: List[Tuple[int, str]]) -> Optional[int]:
+    """Index of the (pid, title) in `windows` that fits the session best, scored as in build_kwin_raise_script."""
+    title = session.get("window_title", "")
+    pid = int(session.get("pid", 0) or 0)
+    best, best_score = None, 0
+    for i, (win_pid, caption) in enumerate(windows):
+        score = 1 if pid and win_pid == pid else 0
+        if title:
+            if title in (seg.strip() for seg in re.split(r" [-\u2014\u2013] ", caption)):
+                score += 4
+            elif title in caption:
+                score += 2
+        if score > best_score:
+            best, best_score = i, score
+    return best
+
+
 def parse_session_json(text: str) -> Optional[Dict[str, Any]]:
     """Parse and sanitize a `--session` JSON argument (size-capped); None when invalid."""
     if not text or len(text.encode("utf-8")) > MAX_SESSION_BYTES:
@@ -387,7 +447,8 @@ def parse_session_json(text: str) -> Optional[Dict[str, Any]]:
 
 def event_line(what: str, user_file: str, when: Optional[datetime.datetime] = None) -> str:
     ts = (when or datetime.datetime.now(datetime.timezone.utc)).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
-    return f"{ts} {what} {user_file}\n"
+    # Windows: forward slashes always, as `cygpath -m` prints them, so an agent's shell can match its own path
+    return f"{ts} {what} {pathlib.PureWindowsPath(user_file).as_posix() if IS_WINDOWS else user_file}\n"
 
 
 def emit_event(what: str, user_file: str, ev_file: Optional[pathlib.Path] = None) -> bool:
@@ -398,7 +459,7 @@ def emit_event(what: str, user_file: str, ev_file: Optional[pathlib.Path] = None
             return False
         if target.exists() and target.stat().st_size > MAX_EVENTS_BYTES:
             target.write_text("", encoding="utf-8")
-        fd = os.open(str(target), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+        fd = os.open(str(target), os.O_WRONLY | os.O_CREAT | os.O_APPEND | O_BINARY, 0o600)
         try:
             os.write(fd, event_line(what, user_file).encode("utf-8"))
         finally:
@@ -412,12 +473,12 @@ def atomic_write_private(path: pathlib.Path, text: str) -> None:
     """Write `text` atomically with mode 0600 so watchers never see partial files."""
     path.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
     tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-    fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC | O_BINARY, 0o600)
     try:
         os.write(fd, text.encode("utf-8"))
     finally:
         os.close(fd)
-    os.replace(tmp, path)
+    _replace(tmp, path)
 
 
 # --- Git helpers ----------------------------------------------------------------
@@ -430,6 +491,7 @@ def _run_git(cwd: str, args: List[str], stdin_data: Optional[bytes] = None) -> T
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             timeout=5,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),  # Windows: no console flashes up on each poll
         )
         return proc.returncode, proc.stdout
     except (OSError, subprocess.SubprocessError):
@@ -442,10 +504,18 @@ def git_info(user_file: str) -> Optional[Tuple[str, str]]:
     parent = os.path.dirname(real)
     if not os.path.isdir(parent):
         return None
-    code, out = _run_git(parent, ["rev-parse", "--show-toplevel"])
-    if code != 0:
-        return None
-    root = out.decode("utf-8", errors="replace").strip()
+    if IS_WINDOWS:
+        # --show-toplevel prints /c/... with MSYS2's git and C:/... with Git for Windows; the way up is the same in both
+        code, out = _run_git(parent, ["rev-parse", "--is-inside-work-tree", "--show-cdup"])
+        inside, _, cdup = out.decode("utf-8", errors="replace").partition("\n")
+        if code != 0 or inside.strip() != "true":
+            return None
+        root = os.path.normpath(os.path.join(parent, cdup.strip()))
+    else:
+        code, out = _run_git(parent, ["rev-parse", "--show-toplevel"])
+        if code != 0:
+            return None
+        root = out.decode("utf-8", errors="replace").strip()
     if not root:
         return None
     try:
@@ -455,8 +525,31 @@ def git_info(user_file: str) -> Optional[Tuple[str, str]]:
     return root, rel
 
 
+def _all_crlf(blob: bytes) -> bool:
+    return b"\n" in blob and blob.count(b"\r\n") == blob.count(b"\n")
+
+
+def eol_like(user_file: str, text: str) -> str:
+    """`text` with the line ends of the user's file, so the copies beside it never differ in line ends only."""
+    try:
+        crlf = _all_crlf(pathlib.Path(user_file).read_bytes())
+    except OSError:
+        crlf = False
+    return text.replace("\r\n", "\n").replace("\n", "\r\n") if crlf else text
+
+
+def git_index_hash(root: str, rel: str) -> str:
+    """The blob hash of `:rel` in the git index, or '' if untracked (cheap: one git call, for polling)."""
+    code, out = _run_git(root, ["ls-files", "-s", "--", rel])
+    parts = out.decode("utf-8", errors="replace").split() if code == 0 else []
+    return parts[1] if len(parts) >= 2 else ""
+
+
 def git_index_text(root: str, rel: str) -> Tuple[str, str]:
-    """Return (content, blob_hash) of `:rel` in the git index, or ('', '') if untracked."""
+    """Return (content, blob_hash) of `:rel` in the git index, or ('', '') if untracked.
+
+    A blob with Windows line ends throughout comes back with \\n, as the editor's buffers hold it.
+    """
     code, ls_out = _run_git(root, ["ls-files", "-s", "--", rel])
     if code != 0 or not ls_out.strip():
         return "", ""
@@ -465,14 +558,24 @@ def git_index_text(root: str, rel: str) -> Tuple[str, str]:
     code, blob = _run_git(root, ["show", f":{rel}"])
     if code != 0:
         return "", blob_hash
+    if _all_crlf(blob):
+        blob = blob.replace(b"\r\n", b"\n")
     return blob.decode("utf-8", errors="replace"), blob_hash
 
 
 def git_stage_text(root: str, rel: str, text: str) -> Optional[str]:
-    """Write `text` directly into the git index for `rel`. Returns new blob hash or None."""
+    """Write `text` directly into the git index for `rel`. Returns new blob hash or None.
+
+    A staged file with Windows line ends throughout keeps them, so staging one block changes only that block.
+    """
     code, ls_out = _run_git(root, ["ls-files", "-s", "--", rel])
     mode = ls_out.decode("utf-8", errors="replace").split()[0] if code == 0 and ls_out.strip() else "100644"
-    code, out = _run_git(root, ["hash-object", "-w", "--stdin"], text.encode("utf-8"))
+    data = text.encode("utf-8")
+    if ls_out.strip():
+        code, old = _run_git(root, ["show", f":{rel}"])
+        if code == 0 and _all_crlf(old):
+            data = data.replace(b"\r\n", b"\n").replace(b"\n", b"\r\n")
+    code, out = _run_git(root, ["hash-object", "-w", "--stdin"], data)
     if code != 0:
         return None
     blob_hash = out.decode("utf-8", errors="replace").strip()

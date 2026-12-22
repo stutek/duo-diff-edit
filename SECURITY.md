@@ -24,6 +24,8 @@ Duo Diff Edit takes requests **only on its command line** (`duo_meld.py [--sessi
 - **Agent session jump (`duo-diff-edit-sessions/`):** session JSON files are capped at 16 KiB and read from a private `0700` directory (no symlinks). Deep-link URLs are restricted to an explicit scheme allowlist (`vscode://`, `claude://`, `antigravity://`, `cursor://`, `https://`, `http://`) with control characters rejected. Window raising passes strictly JSON-escaped literals to KWin (`qdbus6`) or argv lists to `wmctrl` — no shell commands from session files are ever executed.
 - **Markdown Preview (`meld/preview.py`):** runs in-process via WebKit2GTK with no HTTP server and no open localhost ports. Clicking external `http://` or `https://` links opens the system browser rather than navigating the preview webview.
 
+- **Windows:** there are no file modes. Events, sessions, recovery copies and the git copy live in `%USERPROFILE%\.cache`, which other users cannot read by the profile's default access list; Duo Diff Edit refuses a directory outside the profile, and refuses directory junctions like symbolic links. A proposal inherits the access rights of the project folder it lies in, the same as the user's own file. The agent's window is raised through the Windows API, never a shell.
+
 Processes of the same user are trusted, as they are for any local editor.
 
 ## The plugin for Claude Code
