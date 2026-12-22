@@ -36,6 +36,7 @@ import tempfile
 import time
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
+CRLF = "--crlf" in sys.argv  # write every test file with Windows line ends, as Windows itself does
 WINDOWS = sys.platform == "win32"  # no file modes there, and private directories must lie in the user profile
 
 
@@ -49,7 +50,7 @@ def _reexec_under_xvfb() -> None:
     env.pop("WAYLAND_DISPLAY", None)
     env.pop("DBUS_SESSION_BUS_ADDRESS", None)
     env["GDK_BACKEND"] = "x11"
-    rc = subprocess.call(["xvfb-run", "-a", "-s", "-screen 0 1920x1080x24", sys.executable, __file__], env=env)
+    rc = subprocess.call(["xvfb-run", "-a", "-s", "-screen 0 1920x1080x24", sys.executable, __file__, *sys.argv[1:]], env=env)
     sys.exit(rc)
 
 
@@ -65,6 +66,13 @@ def git(cwd: pathlib.Path, *args: str) -> str:
 
 
 def run_tests() -> int:
+    if CRLF:
+        write_text = pathlib.Path.write_text
+
+        def _write_crlf(self, data, encoding=None, errors=None, newline=None):
+            return write_text(self, data, encoding=encoding, errors=errors, newline=newline or "\r\n")
+
+        pathlib.Path.write_text = _write_crlf
     tmp_base = pathlib.Path.home() / ".cache" if WINDOWS else ROOT / ".private" / "tmp"
     tmp_base.mkdir(parents=True, exist_ok=True)
     tmp_root = pathlib.Path(tempfile.mkdtemp(prefix="e2e-meld-", dir=tmp_base))
@@ -962,7 +970,15 @@ def run_tests() -> int:
                 check(s1 == ["# Naslov 1"], f"sticky headings: 1 sticky row after scrolling past H1 ({s1})")
                 # Scroll deep past #### Detajl 4 (line 145) -> all 4 # ## ### #### sticky, code comment ignored
                 ctrl.scroll_working_to_line(145)
-                wait_until(lambda: len(ctrl._compute_sticky_rows(1)) == 4)  # a slow machine still measures the lines
+
+                def _deep() -> bool:  # GTK measures lines in idle time, so on a slow machine the first jump falls short
+                    ctrl.scroll_working_to_line(145)
+                    pump(0.1)
+                    return len(ctrl._compute_sticky_rows(1)) == 4
+
+                wait_until(_deep)
+                adj_s = tab.scrolledwindow[1].get_vadjustment()
+                print(f"      scroll {adj_s.get_value():.0f} of {adj_s.get_upper():.0f}, page {adj_s.get_page_size():.0f}, top line {ctrl.working_top_line()}")
                 s4 = ctrl._compute_sticky_rows(1)
                 check(
                     [h[2] for h in s4] == ["# Naslov 1", "## Sekcija 2", "### Podsekcija 3", "#### Detajl 4"],

@@ -1344,9 +1344,23 @@ def build_classes():
             _ensure_proposal(self.user_file, proposal_path)
             if buf.data:
                 buf.data.reset(Gio.File.new_for_path(str(proposal_path)), *reset_args)
+                self._detect_line_ends(buf.data.sourcefile)
             self._last_proposal_sig = None
             self._poll_proposal()
             self._apply_pane_labels()
+
+        def _detect_line_ends(self, sourcefile: GtkSource.File) -> None:
+            """Let a new source file learn its line ends; without a load it claims \\n, and Meld then says they differ."""
+            scratch = GtkSource.Buffer()  # the loader holds no reference to it, _done does
+            loader = GtkSource.FileLoader.new(scratch, sourcefile)
+
+            def _done(_loader, result, _scratch=scratch):
+                try:
+                    _loader.load_finish(result)
+                except GLib.Error:
+                    pass  # gone or unreadable: the next poll of the proposal deals with it
+
+            loader.load_async(GLib.PRIORITY_HIGH, None, None, None, _done)
 
         def _poll_git_index(self) -> bool:
             if self.pane_git is None or not self.git_root or not self.git_rel:

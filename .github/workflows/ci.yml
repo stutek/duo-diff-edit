@@ -37,6 +37,7 @@ jobs:
           sudo apt-get update -q
           sudo apt-get install -yq meld xvfb gir1.2-webkit2-4.1 python3-markdown-it
       - run: /usr/bin/python3 scripts/e2e-meld.py
+      - run: /usr/bin/python3 scripts/e2e-meld.py --crlf # files with Windows line ends
 
   windows:
     runs-on: windows-latest
@@ -54,6 +55,9 @@ jobs:
           update: true
           path-type: inherit # the runner's own Git for Windows, as users have it
           install: mingw-w64-ucrt-x86_64-meld3 mingw-w64-ucrt-x86_64-python-markdown-it-py
+      - name: A normal screen size (the runner's 1024x768 leaves the panes a few lines high)
+        shell: powershell
+        run: Set-DisplayResolution -Width 1920 -Height 1080 -Force
       - run: python test/meld.test.py
       - run: python scripts/e2e-meld.py
         if: ${{ !cancelled() }} # also when a unit test fails: one run shows both
