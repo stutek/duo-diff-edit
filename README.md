@@ -87,6 +87,15 @@ claude plugin marketplace add stutek/duo-diff-edit
 claude plugin install duo-diff-edit@duo-diff-edit
 ```
 
+### 5. Stand-alone skill for other agents (optional)
+
+```bash
+python3 scripts/build-skill.py                                   # writes dist/duo-diff-edit-skill-<version>.zip
+unzip dist/duo-diff-edit-skill-*.zip -d ~/.claude/skills/        # or your agent's own skills folder
+```
+
+The archive holds the skill with the Meld app inside, so it needs no clone of this repository, only the system packages from step 1. The 🖋️🖋️ buttons come only with the Claude Code plugin.
+
 ## Protocol
 
 Requests arrive only on the command line (a second launch hands them to the running window over D-Bus); there is no mailbox and no freeze. Duo Diff Edit's own files live under `<dir>`, where `<dir>` is `$XDG_RUNTIME_DIR` (RAM, mode `0700`) or `~/.cache`; agents only read them:
@@ -116,4 +125,4 @@ python3 scripts/ci-local.py      # runs the Linux CI jobs in Docker matching Git
 ## License
 
 - Protocol, skill, and Claude Code plugin (`plugin/`): [MIT](LICENSE).
-- Meld frontend (`meld/`): **GPL-2.0-or-later** (links against GNU GPL-2.0+ Meld).
+- Meld frontend (`meld/`): [**GPL-2.0-or-later**](meld/LICENSE) (links against GNU GPL-2.0+ Meld).

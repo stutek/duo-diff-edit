@@ -1,15 +1,20 @@
 ---
 name: duo-diff-edit
-description: Edit a file together with the user in Duo Diff Edit (3-pane Meld diff: your proposal on the left, their working file in the middle, git staged index on the right). Open the diff on Duo Diff Edit's command line with your session reference and proposal path, write your proposal into the project's private folder, and review each time the user saves. Use when the user asks to write, review or polish a file together, for "turbo mode" or "duo diff edit", or to configure what a 🖋️🖋️ click starts (skill, model, effort).
+description: Edit a file together with the user in Duo Diff Edit (a 3-pane Meld diff with your proposal on the left, their working file in the middle, git staged index on the right). Open the diff on Duo Diff Edit's command line with your session reference and proposal path, write your proposal into the project's private folder, and review each time the user saves. Use when the user asks to write, review or polish a file together, for "turbo mode" or "duo diff edit", or to configure what a 🖋️🖋️ click starts (skill, model, effort).
+license: MIT (SKILL.md); GPL-2.0-or-later (the Meld app in meld/)
+compatibility: Linux desktop with Meld 3.22+ (GTK3), the system Python 3, git and bash. The Markdown preview also needs WebKit2GTK 4.1 and markdown-it-py.
 ---
 
 # Duo Diff Edit
 
 The user and you edit the same file in **Duo Diff Edit** (`meld/duo_meld.py`, a 3-pane Meld frontend). The diff shows **your proposal on the left**, **the user's working file in the middle**, and **the git staged index on the right** (2-pane outside git); the middle is editable, the left is read-only by default (`--writable-proposal` unlocks it; the arrows and copy shortcuts still write it). You never write the user's file: you write only the proposal, and the left side reloads silently without moving the user's cursor or scroll position. The user takes a block of yours with the gutter arrow `→` (`Alt+→`), puts their own text into your proposal with `←` (`Alt+←`), and stages blocks to the git index with `→` on the right divider; `Alt+↑`/`Alt+↓` step by block and `Shift+Alt+arrows` step and copy word by word.
 
-Requires Duo Diff Edit (https://github.com/stutek/duo-diff-edit). Run the shell commands below in bash.
+Requires a **Linux desktop** with Meld 3.22+ (Debian / Ubuntu: `sudo apt install meld gir1.2-webkit2-4.1 python3-markdown-it`; ask the user before you install anything). Run the shell commands below in bash.
+
+The app, `meld/duo_meld.py`, lies next to this file in the stand-alone skill. If this skill's folder has no `meld/` (the Claude Code plugin), use the user's clone of https://github.com/stutek/duo-diff-edit instead; if you do not know where it is, ask the user.
 
 ```bash
+APP="<this skill's folder>/meld/duo_meld.py"   # or <the user's clone>/meld/duo_meld.py
 umask 077                              # copies of the user's text stay private
 F="$(pwd)/notes.md"                    # the user's file, absolute (Git Bash: /c/Users/…)
 R="$(git -C "$(dirname "$F")" rev-parse --show-toplevel 2>/dev/null || dirname "$F")"   # the project root
@@ -22,9 +27,9 @@ You write only `$P`. Never write the user's file, and never write Duo Diff Edit'
 1. **Open the diff** with your session reference and your proposal path on Duo Diff Edit's command line. Use the system Python (`/usr/bin/python3`): a project's `.venv` may lack the GTK bindings (`gi`). If a Duo Diff Edit window is already running, the command hands its arguments to that window and returns; otherwise it starts the window, so run it in the background:
    ```bash
    S='{"app":"claude-code","label":"Claude ('"$(basename "$(pwd)")"')","window_title":"'"$(basename "$(pwd)")"'","resource_class":"code","session_id":"'"${CLAUDE_SESSION_ID:-}"'"}'
-   /usr/bin/python3 <duo-diff-edit repository>/meld/duo_meld.py --session "$S" --proposal "$P" "$F" &
+   /usr/bin/python3 "$APP" --session "$S" --proposal "$P" "$F" &
    ```
-   Duo Diff Edit validates the session JSON and writes the reference itself; the header button (`↗ <label>`, `Ctrl+Shift+A`) then jumps back to your window. Put only metadata and allowlisted deep links in it (`vscode://`, `claude://`, `antigravity://`, `cursor://`, `https://`), never a shell command. Set `"app"` and `"resource_class"` to your host (`"code"` for VS Code, `"claude"` with `"window_title":"Claude"` for Claude Desktop, `"konsole"` / `"alacritty"` for a terminal, `"antigravity"` for Antigravity, plus `"url"` when a deep link exists). A refused argument exits with status 2 and an error on stderr.
+   Duo Diff Edit validates the session JSON and writes the reference itself; the header button (`↗ <label>`, `Ctrl+Shift+A`) then jumps back to your window. Put only metadata and allowlisted deep links in it (`vscode://`, `claude://`, `antigravity://`, `cursor://`, `https://`), never a shell command. The example is for Claude Code in VS Code; in another agent put its own name in `"app"` and `"label"` and leave out `"session_id"` if it has none. Set `"app"` and `"resource_class"` to your host (`"code"` for VS Code, `"claude"` with `"window_title":"Claude"` for Claude Desktop, `"konsole"` / `"alacritty"` for a terminal, `"antigravity"` for Antigravity, plus `"url"` when a deep link exists). A refused argument exits with status 2 and an error on stderr.
    A proposal that does not exist yet starts as a copy of the file, so nothing differs: open the diff before you write your first proposal. A proposal left from an earlier session (`$P` exists before you open) shows old changes as if new: delete it first (`rm -f "$P"`), unless another session may still be using it (`$P` changed in the last 30 minutes, or `$E` has a recent `ACCEPT` or `PREFER` for the file): then leave it and ask the user. A diff that is already open stays in its tab with cursor and scroll untouched; a different `--proposal` switches that tab to the new proposal. A **🖋️🖋️** click starts your skill with the file's path; you then open the diff as above.
 2. **Propose.** Write the whole proposal anew each round: the user's latest file plus your proposals they have not taken yet. Where the user has since edited lines that hold one of your untaken blocks (a table row, a paragraph), start that block from their new text and apply only your own change again: carrying your old block over whole would undo their edit once they take it. Start each round from `cp "$F"`, never from the old proposal: taking a block can rebalance table padding on the right, and an old block then shows as changed with only spaces differing. Before writing, check that every differing block holds a word change (`diff -w "$P.new" "$F"` lists only your proposals). That check cannot see the user's edit inside a line you carry over, so keep the user's file as each round's base (`cp "$F" "$P.base"`) and, before carrying a block, compare its lines in `$P.base` and `$F`: a line that changed is rebuilt from `$F`. Keep the file's line breaks (one paragraph per line stays one line), so the diff marks only what you changed; write to a copy and move it into place, so the side never shows a half-written file; move it only after every edit of the copy succeeded, never in a call that runs alongside them. The move itself checks this: it first greps the copy for a phrase from each edit's new text and refuses otherwise, so a failed edit can never go live unnoticed:
    ```bash
@@ -54,6 +59,8 @@ kill "$T"   # stop tail: a tail left alive keeps the background command open, so
 - **Learn:** compare what the user took, rewrote or left with your last proposal for the same place. When they rewrite the same kind of proposal a second time, record it as a rule or preference in the project's rules file and say so in your answer.
 
 ## Configure: what a 🖋️🖋️ click starts (skill, model, effort)
+
+Only for the Claude Code plugin, which adds the 🖋️🖋️ buttons; the stand-alone skill and other agents have none, so skip this section there.
 
 A 🖋️🖋️ click starts a skill with the file's path as its argument, as if the user typed `/<skill> <path>`; that skill's agent opens the diff (step 1). Without a skill set, the click only shows a notice. Each setting lives in the one place Claude Code reads it; set them when the user asks, and say what you changed.
 

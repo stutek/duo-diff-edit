@@ -1,4 +1,4 @@
-# A tag v<version> publishes a GitHub release with a source tarball and SHA-256 after all checks pass.
+# A tag v<version> publishes a GitHub release with a source tarball, the stand-alone skill (.zip) and their SHA-256 after all checks pass.
 # Building runs with a read-only token; only the publish job, which installs nothing, may write.
 name: Release
 on:
@@ -28,13 +28,15 @@ jobs:
           mkdir -p dist
           ver="${GITHUB_REF_NAME#v}"
           git archive --format=tar.gz --prefix="duo-diff-edit-${ver}/" HEAD -o "dist/duo-diff-edit-${ver}.tar.gz"
-          (cd dist && sha256sum "duo-diff-edit-${ver}.tar.gz" > "duo-diff-edit-${ver}.tar.gz.sha256")
+          /usr/bin/python3 scripts/build-skill.py
+          (cd dist && for f in "duo-diff-edit-${ver}.tar.gz" "duo-diff-edit-skill-${ver}.zip"; do sha256sum "$f" > "$f.sha256"; done)
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-archive
           path: |
             dist/*.tar.gz
-            dist/*.tar.gz.sha256
+            dist/*.zip
+            dist/*.sha256
           if-no-files-found: error
 
   publish:
@@ -54,4 +56,4 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           (cd dist && sha256sum --check ./*.sha256)
-          gh release create "$GITHUB_REF_NAME" dist/*.tar.gz dist/*.tar.gz.sha256 --verify-tag --generate-notes --title "Duo Diff Edit $GITHUB_REF_NAME"
+          gh release create "$GITHUB_REF_NAME" dist/*.tar.gz dist/*.zip dist/*.sha256 --verify-tag --generate-notes --title "Duo Diff Edit $GITHUB_REF_NAME"

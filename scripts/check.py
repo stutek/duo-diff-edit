@@ -4,8 +4,9 @@
 1. version: plugin/.claude-plugin/plugin.json (and the tag, when given)
 2. meld syntax: python3 -m py_compile on meld/protocol.py, meld/preview.py, meld/duo_meld.py
 3. meld unit tests: python3 test/meld.test.py
-4. plugin: claude plugin validate . and claude plugin test plugin (CLAUDE names the claude CLI, else PATH)
-5. with --e2e: scripts/e2e-meld.py, the 3-pane Meld frontend on a virtual display (Linux, xvfb-run)
+4. skill tests: python3 test/skill.test.py
+5. plugin: claude plugin validate . and claude plugin test plugin (CLAUDE names the claude CLI, else PATH)
+6. with --e2e: scripts/e2e-meld.py, the 3-pane Meld frontend on a virtual display (Linux, xvfb-run)
 """
 import argparse
 import json
@@ -40,6 +41,7 @@ step('meld syntax', [
     root / 'meld' / 'duo_meld.py',
 ])
 step('meld unit tests', [sys.executable, root / 'test' / 'meld.test.py'])
+step('skill tests', [sys.executable, root / 'test' / 'skill.test.py'])
 
 claude = os.environ.get('CLAUDE') or shutil.which('claude')
 if not claude:

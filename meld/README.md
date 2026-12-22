@@ -26,4 +26,4 @@ Options: `--session <json>`, `--proposal <path>` (inside the project's git-ignor
 
 ## License
 
-`meld/` links against GNU GPL-2.0+ Meld and is licensed under **GPL-2.0-or-later**.
+`meld/` links against GNU GPL-2.0+ Meld and is licensed under [**GPL-2.0-or-later**](LICENSE).
