@@ -2,7 +2,7 @@
 """Every check before a commit: python3 scripts/check.py [--e2e] [--tag vX.Y.Z]
 
 1. version: plugin/.claude-plugin/plugin.json (and the tag, when given)
-2. meld syntax: python3 -m py_compile on meld/protocol.py, meld/preview.py, meld/duo_meld.py
+2. meld syntax: python3 -m py_compile on meld/protocol.py, meld/preview.py, meld/duo_win32.py, meld/duo_meld.py
 3. meld unit tests: python3 test/meld.test.py
 4. skill tests: python3 test/skill.test.py
 5. plugin: claude plugin validate . and claude plugin test plugin (CLAUDE names the claude CLI, else PATH)
@@ -38,6 +38,7 @@ step('meld syntax', [
     sys.executable, '-m', 'py_compile',
     root / 'meld' / 'protocol.py',
     root / 'meld' / 'preview.py',
+    root / 'meld' / 'duo_win32.py',
     root / 'meld' / 'duo_meld.py',
 ])
 step('meld unit tests', [sys.executable, root / 'test' / 'meld.test.py'])

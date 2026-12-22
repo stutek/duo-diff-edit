@@ -80,6 +80,22 @@ python3 meld/duo_meld.py --install-desktop
 
 Use the system Python: a project's virtual environment may lack the GTK bindings (`gi`). Flags: `--session <json>` (the agent's session reference), `--proposal <path>` (inside the project's git-ignored `.private/`), `--writable-proposal`, `--two-pane`, `--no-preview`, `--install-desktop`. With `--session` or `--proposal`, give exactly one file. A refused argument exits with status 2.
 
+### Windows (experimental)
+
+Native Windows runs on [MSYS2](https://www.msys2.org), which packages Meld with Python and GTK. In its **UCRT64** shell:
+
+```bash
+pacman -S mingw-w64-ucrt-x86_64-meld3 mingw-w64-ucrt-x86_64-python-markdown-it-py
+```
+
+Then, in Git Bash or PowerShell (with `git` on `PATH`):
+
+```bash
+C:/msys64/ucrt64/bin/python.exe meld/duo_meld.py C:/path/to/file.md
+```
+
+What differs from Linux: no Markdown preview (there is no WebKit2GTK for Windows), no `--install-desktop` (pin the running window to the taskbar instead), and the git pane follows outside changes every 3 s instead of every second. Windows 11 with WSL is the other way: there the Linux steps above should apply unchanged, except that `↗ <label>` cannot raise a Windows window.
+
 ### 4. Plugin for Claude Code (optional)
 
 ```bash
@@ -112,6 +128,7 @@ Security boundaries and refused inputs: [SECURITY.md](SECURITY.md).
 | Platform                      | Status                                                                                                                         |
 | ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
 | Linux, KDE Plasma 6 (Wayland) | Used daily; passes full Xvfb end-to-end suite (150+ checks) including WebKit2 Preview, sticky headings, and KWin session jump. |
+| Windows 10 / 11 (MSYS2)       | Experimental, without the Markdown preview. CI runs the unit and end-to-end tests on Windows; not in daily use yet.            |
 | Linux, other desktops         | Works with system Meld 3.22+ (GTK3); X11 session jump falls back to `wmctrl`.                                                  |
 
 ## Test from source

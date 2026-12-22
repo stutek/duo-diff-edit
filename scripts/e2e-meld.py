@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""End-to-end GUI test of the Meld frontend under a virtual X display (xvfb-run).
+"""End-to-end GUI test of the Meld frontend under a virtual X display (xvfb-run), on Windows on the real desktop.
 
 Ports the full scenario matrix of test/e2e-ui/run.js to the 3-pane Meld frontend:
   1. Own application_id (`io.github.stutek.DuoDiffEdit`) and taskbar icon name
@@ -25,6 +25,7 @@ Ports the full scenario matrix of test/e2e-ui/run.js to the 3-pane Meld frontend
 """
 from __future__ import annotations
 
+import inspect
 import os
 import pathlib
 import shutil
@@ -35,10 +36,11 @@ import tempfile
 import time
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
+WINDOWS = sys.platform == "win32"  # no file modes there, and private directories must lie in the user profile
 
 
 def _reexec_under_xvfb() -> None:
-    if os.environ.get("DUO_E2E_IN_XVFB") == "1":
+    if os.environ.get("DUO_E2E_IN_XVFB") == "1" or WINDOWS:
         return
     if not shutil.which("xvfb-run"):
         sys.exit("e2e-meld: requires xvfb-run")
@@ -63,9 +65,10 @@ def git(cwd: pathlib.Path, *args: str) -> str:
 
 
 def run_tests() -> int:
-    tmp_base = ROOT / ".private" / "tmp"
+    tmp_base = pathlib.Path.home() / ".cache" if WINDOWS else ROOT / ".private" / "tmp"
     tmp_base.mkdir(parents=True, exist_ok=True)
     tmp_root = pathlib.Path(tempfile.mkdtemp(prefix="e2e-meld-", dir=tmp_base))
+    tmp_root = pathlib.Path(os.path.realpath(tmp_root))
     plain_dir = pathlib.Path(tempfile.mkdtemp(prefix="duo-meld-nongit-"))
     failures = []
     passed = 0
@@ -136,9 +139,10 @@ def run_tests() -> int:
         shown_bars: list = []
         _orig_new_bar = MsgAreaController.new_from_text_and_icon
 
-        def _recording_new_bar(self, icon_name, primary, secondary=None, buttons=None):
-            shown_bars.append(primary)
-            return _orig_new_bar(self, icon_name, primary, secondary, buttons)
+        def _recording_new_bar(self, *args, **kwargs):
+            # Meld 3.22: (icon_name, primary, ...); Meld 3.24: (primary, secondary, icon_name)
+            shown_bars.append(inspect.signature(_orig_new_bar).bind(self, *args, **kwargs).arguments["primary"])
+            return _orig_new_bar(self, *args, **kwargs)
 
         MsgAreaController.new_from_text_and_icon = _recording_new_bar
 
@@ -166,10 +170,10 @@ def run_tests() -> int:
                 tab = ctrl.doc
                 prop_path = repo / ".private" / "duo-diff-edit" / "report.md"
                 check(ctrl.proposal_path == prop_path, f"cli: default proposal in the project's .private ({ctrl.proposal_path})")
-                check((stat.S_IMODE(os.stat(prop_path.parent).st_mode)) == 0o700, "cli: proposal directory is private (0700)")
+                check(WINDOWS or (stat.S_IMODE(os.stat(prop_path.parent).st_mode)) == 0o700, "cli: proposal directory is private (0700)")
                 check(tab.num_panes == 3, f"pair: 3-pane layout active (got {tab.num_panes})")
                 check(prop_path.exists() and prop_path.read_text(encoding="utf-8") == start_text, "pair: new proposal starts as copy of file")
-                check((stat.S_IMODE(os.stat(prop_path).st_mode)) == 0o600, "pair: proposal file is private (mode 0600)")
+                check(WINDOWS or (stat.S_IMODE(os.stat(prop_path).st_mode)) == 0o600, "pair: proposal file is private (mode 0600)")
 
                 check(
                     wait_until(lambda: all(duo_meld._buffer_text(tab.textbuffer[i]).startswith("# Report") for i in range(3))),

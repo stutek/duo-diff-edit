@@ -9,8 +9,10 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
+WINDOWS = sys.platform == "win32"
 sys.path.insert(0, str(ROOT / "meld"))
 import protocol  # noqa: E402
 import preview as md_preview  # noqa: E402
@@ -28,8 +30,13 @@ def git(cwd: pathlib.Path, *args: str) -> str:
 
 
 class ProtocolTest(unittest.TestCase):
+    def assertMode(self, path, mode):
+        if not WINDOWS:  # no such file modes there
+            self.assertEqual(os.lstat(path).st_mode & 0o777, mode)
+
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
+        # Windows: private directories must lie in the user profile (the runner's TEMP may not)
+        self.tmp = tempfile.TemporaryDirectory(dir=os.path.realpath(pathlib.Path.home()) if WINDOWS else None)
         self.base = pathlib.Path(self.tmp.name)
 
     def tearDown(self):
@@ -38,7 +45,7 @@ class ProtocolTest(unittest.TestCase):
     def test_private_dir_and_symlink_refused(self):
         d = self.base / "box"
         self.assertIsNone(protocol.prepare_private_dir(d))
-        self.assertEqual(os.lstat(d).st_mode & 0o777, 0o700)
+        self.assertMode(d, 0o700)
 
         link = self.base / "link"
         link.symlink_to(d)
@@ -53,8 +60,78 @@ class ProtocolTest(unittest.TestCase):
         self.assertIsNone(protocol.safe_under(b, "/tmp/../etc/passwd"))
         self.assertIsNone(protocol.safe_under(b, "/tmp/bad\nline"))
         self.assertIsNone(protocol.safe_under(b, "/tmp/bad\x07bell.md"))
-        ok = protocol.safe_under(b, "/home/user/notes a.md")
-        self.assertEqual(ok, b / "home/user/notes a.md")
+        name, mapped = ("C:/Users/u/a b.md", "C/Users/u/a b.md") if WINDOWS else ("/home/user/notes a.md", "home/user/notes a.md")
+        self.assertEqual(protocol.safe_under(b, name), b / mapped)
+
+    def test_windows_paths_map_without_collisions(self):
+        def parts(p):
+            return protocol._shadow_parts(pathlib.PureWindowsPath(p))
+
+        self.assertEqual(parts(r"C:\Users\u\a.md"), ("C", "Users", "u", "a.md"))
+        self.assertEqual(parts("c:/Users/u/a.md"), ("C", "Users", "u", "a.md"))
+        self.assertNotEqual(parts(r"C:\a.md"), parts(r"D:\a.md"))
+        self.assertEqual(parts(r"\\srv\share\a.md"), ("UNC", "srv", "share", "a.md"))
+        for bad in ("C:\\", r"C:\x\..\a.md", r"C:\x\a.md:stream"):
+            self.assertIsNone(parts(bad), bad)
+
+    def test_windows_event_paths_use_forward_slashes(self):
+        with mock.patch.object(protocol, "IS_WINDOWS", True):
+            self.assertTrue(protocol.event_line("SAVE manual right", r"C:\Users\u\a b.md").endswith(" C:/Users/u/a b.md\n"))
+
+    def test_windows_private_dir_only_in_profile(self):
+        with mock.patch.object(protocol, "IS_WINDOWS", True), \
+                mock.patch.object(protocol.pathlib.Path, "home", return_value=self.base / "home"):
+            self.assertIn("not inside your user profile", protocol.prepare_private_dir(self.base / "elsewhere"))
+            self.assertFalse((self.base / "elsewhere").exists())
+            self.assertIsNone(protocol.prepare_private_dir(self.base / "home" / ".cache" / "x"))
+
+    def test_windows_git_root_matches_show_toplevel(self):
+        repo = self.base / "r"
+        (repo / "a" / "b").mkdir(parents=True)
+        git(repo, "init", "-q")
+        for f in (repo / "top.md", repo / "a" / "b" / "deep.md"):
+            f.write_text("x\n", encoding="utf-8")
+            with mock.patch.object(protocol, "IS_WINDOWS", True):
+                root, rel = protocol.git_info(str(f))
+            self.assertEqual(os.path.realpath(root), os.path.realpath(repo))
+            self.assertEqual(rel, f.relative_to(repo).as_posix())
+        with mock.patch.object(protocol, "IS_WINDOWS", True):
+            self.assertIsNone(protocol.git_info(str(self.base / "outside.md")))
+
+    def test_windows_replace_retries_while_target_is_open(self):
+        a, b = self.base / "a", self.base / "b"
+        a.write_text("new", encoding="utf-8")
+        real, calls = os.replace, []
+
+        def busy_twice(src, dst):
+            calls.append(1)
+            if len(calls) < 3:
+                raise PermissionError
+            real(src, dst)
+
+        with mock.patch.object(protocol, "IS_WINDOWS", True), mock.patch.object(protocol.os, "replace", busy_twice):
+            protocol._replace(a, b)
+        self.assertEqual(b.read_text(encoding="utf-8"), "new")
+
+    def test_best_window_prefers_title_segment(self):
+        wins = [(7, "x.md (C:/Projects/x.md) - other - Visual Studio Code"), (7, "y.md - Projects - Visual Studio Code"), (9, "Claude")]
+        self.assertEqual(protocol.best_window({"window_title": "Projects", "pid": 7}, wins), 1)
+        self.assertEqual(protocol.best_window({"window_title": "Claude"}, wins), 2)
+        self.assertEqual(protocol.best_window({"pid": 9}, wins), 2)
+        self.assertIsNone(protocol.best_window({"window_title": "Nothing"}, wins))
+
+    def test_staging_keeps_windows_line_ends(self):
+        repo = self.base / "crlf"
+        repo.mkdir()
+        git(repo, "init", "-q")
+        git(repo, "config", "core.autocrlf", "false")
+        (repo / "d.md").write_bytes(b"one\r\ntwo\r\n")
+        git(repo, "add", "d.md")
+        text, blob = protocol.git_index_text(str(repo), "d.md")
+        self.assertEqual(text, "one\ntwo\n")
+        self.assertEqual(protocol.git_index_hash(str(repo), "d.md"), blob)
+        self.assertTrue(protocol.git_stage_text(str(repo), "d.md", "one\nTWO\n"))
+        self.assertEqual(protocol._run_git(str(repo), ["show", ":d.md"])[1], b"one\r\nTWO\r\n")
 
     def test_proposal_path_inside_git_ignored_private(self):
         repo = self.base / "proj"
@@ -96,9 +173,9 @@ class ProtocolTest(unittest.TestCase):
         # The proposal is created as a private copy (directories 0700, file 0600)
         protocol.ensure_proposal(str(f), path)
         self.assertEqual(path.read_text(encoding="utf-8"), "x\n")
-        self.assertEqual(os.stat(path).st_mode & 0o777, 0o600)
-        self.assertEqual(os.stat(path.parent).st_mode & 0o777, 0o700)
-        self.assertEqual(os.stat(path.parent.parent).st_mode & 0o777, 0o700)
+        self.assertMode(path, 0o600)
+        self.assertMode(path.parent, 0o700)
+        self.assertMode(path.parent.parent, 0o700)
 
     def test_proposal_path_outside_git(self):
         d = self.base / "plain"
@@ -384,7 +461,7 @@ class ProtocolTest(unittest.TestCase):
         self.assertTrue(protocol.write_recovery(str(doc), "unsaved edits\n", base=rdir))
         rec_path = protocol.recovery_of(str(doc), base=rdir)
         self.assertIsNotNone(rec_path)
-        self.assertEqual(os.stat(rec_path).st_mode & 0o777, 0o600)
+        self.assertMode(rec_path, 0o600)
         self.assertEqual(protocol.read_recovery(str(doc), base=rdir), "unsaved edits\n")
 
         # If disk file is updated externally AFTER recovery, stale recovery is ignored & cleaned

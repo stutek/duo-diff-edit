@@ -19,6 +19,7 @@ APP_FILES = [
     'io.github.stutek.DuoDiffEdit.desktop',
     'preview.py',
     'protocol.py',
+    'duo_win32.py',
 ]
 
 
