@@ -141,7 +141,11 @@ def run_tests() -> int:
 
         def _recording_new_bar(self, *args, **kwargs):
             # Meld 3.22: (icon_name, primary, ...); Meld 3.24: (primary, secondary, icon_name)
-            shown_bars.append(inspect.signature(_orig_new_bar).bind(self, *args, **kwargs).arguments["primary"])
+            primary = inspect.signature(_orig_new_bar).bind(self, *args, **kwargs).arguments["primary"]
+            shown_bars.append(primary)
+            bufs = sys._getframe(1).f_locals.get("bufs", ())  # Meld's caller: which pane has which line ends
+            ends = [(b.data.label, b.data.sourcefile.get_newline_type().value_nick) for b in bufs]
+            print(f"bar   {primary} {ends}", flush=True)
             return _orig_new_bar(self, *args, **kwargs)
 
         MsgAreaController.new_from_text_and_icon = _recording_new_bar
@@ -958,7 +962,7 @@ def run_tests() -> int:
                 check(s1 == ["# Naslov 1"], f"sticky headings: 1 sticky row after scrolling past H1 ({s1})")
                 # Scroll deep past #### Detajl 4 (line 145) -> all 4 # ## ### #### sticky, code comment ignored
                 ctrl.scroll_working_to_line(145)
-                pump(0.15)
+                wait_until(lambda: len(ctrl._compute_sticky_rows(1)) == 4)  # a slow machine still measures the lines
                 s4 = ctrl._compute_sticky_rows(1)
                 check(
                     [h[2] for h in s4] == ["# Naslov 1", "## Sekcija 2", "### Podsekcija 3", "#### Detajl 4"],
