@@ -297,7 +297,7 @@ class ProtocolTest(unittest.TestCase):
 
     def test_session_reference_and_url_security(self):
         sdir = self.base / "sessions"
-        f = "/home/simon/Projects/doc.md"
+        f = ("C:" if WINDOWS else "") + "/home/simon/Projects/doc.md"
         protocol.write_session(f, {
             "app": "claude-code",
             "label": "Claude (RAMS)",
@@ -339,7 +339,7 @@ class ProtocolTest(unittest.TestCase):
                 f"const workspace = {{ activeWindow: null, windowList: () => {json.dumps(wins)} }};\n"
                 + js + "\nconsole.log(workspace.activeWindow ? workspace.activeWindow.caption : '');\n"
             )
-            res = subprocess.run(["node", "-e", prog], stdout=subprocess.PIPE, text=True, check=True)
+            res = subprocess.run(["node", "-e", prog], stdout=subprocess.PIPE, encoding="utf-8", check=True)
             return res.stdout.strip()
 
         self.assertEqual(raised({"window_title": "Projects", "resource_class": "code"}),

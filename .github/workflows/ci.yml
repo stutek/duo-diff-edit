@@ -56,3 +56,4 @@ jobs:
           install: mingw-w64-ucrt-x86_64-meld3 mingw-w64-ucrt-x86_64-python-markdown-it-py
       - run: python test/meld.test.py
       - run: python scripts/e2e-meld.py
+        if: ${{ !cancelled() }} # also when a unit test fails: one run shows both
