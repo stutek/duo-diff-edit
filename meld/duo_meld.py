@@ -1159,7 +1159,7 @@ def build_classes():
             if self.pane_git is not None and self.git_shadow is not None:
                 idx_text, idx_hash = protocol.git_index_text(self.git_root, self.git_rel)
                 self._last_git_hash = idx_hash
-                protocol.atomic_write_private(self.git_shadow, idx_text)
+                protocol.atomic_write_private(self.git_shadow, protocol.eol_like(self.user_file, idx_text))
                 gfiles.append(Gio.File.new_for_path(str(self.git_shadow)))
             self.doc.set_files(gfiles)
             self._apply_pane_labels()
@@ -1356,7 +1356,7 @@ def build_classes():
             idx_text, idx_hash = protocol.git_index_text(self.git_root, self.git_rel)
             self._last_git_hash = idx_hash
             if self.git_shadow is not None:
-                protocol.atomic_write_private(self.git_shadow, idx_text)
+                protocol.atomic_write_private(self.git_shadow, protocol.eol_like(self.user_file, idx_text))
             self._silent_replace_buffer(self.pane_git, idx_text)
             return True
 
@@ -1381,7 +1381,7 @@ def build_classes():
         def _persist_proposal(self) -> None:
             buf = self.doc.textbuffer[self.pane_proposal]
             text = _buffer_text(buf)
-            protocol.atomic_write_private(self.proposal_path, text)
+            protocol.atomic_write_private(self.proposal_path, protocol.eol_like(self.user_file, text))
             self._last_proposal_sig = _file_sig(self.proposal_path)
             buf.set_modified(False)
             if buf.data:
@@ -1397,7 +1397,7 @@ def build_classes():
                 return False
             self._last_git_hash = new_hash
             if self.git_shadow is not None:
-                protocol.atomic_write_private(self.git_shadow, text)
+                protocol.atomic_write_private(self.git_shadow, protocol.eol_like(self.user_file, text))
             buf.set_modified(False)
             if buf.data:
                 buf.data.update_mtime()
@@ -1418,7 +1418,7 @@ def build_classes():
                 return False
             self._last_git_hash = new_hash
             if self.git_shadow is not None:
-                protocol.atomic_write_private(self.git_shadow, merged)
+                protocol.atomic_write_private(self.git_shadow, protocol.eol_like(self.user_file, merged))
             self._silent_replace_buffer(self.pane_git, merged)
             first = min(s[0] for s in spans)
             last = max(s[1] for s in spans)
@@ -1435,7 +1435,7 @@ def build_classes():
                 return False
             self._last_git_hash = new_hash
             if self.git_shadow is not None:
-                protocol.atomic_write_private(self.git_shadow, work_txt)
+                protocol.atomic_write_private(self.git_shadow, protocol.eol_like(self.user_file, work_txt))
             self._silent_replace_buffer(self.pane_git, work_txt)
             lines = max(1, self.doc.textbuffer[self.pane_working].get_line_count())
             protocol.emit_event(f"STAGE 1-{lines}", self.user_file)

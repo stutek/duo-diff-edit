@@ -231,6 +231,15 @@ class ProtocolTest(unittest.TestCase):
         self.assertEqual(h2_check, h2)
         self.assertEqual(f.read_text(encoding="utf-8"), "# Title\n\nOriginal line.\n")
 
+    def test_copies_take_the_line_ends_of_the_users_file(self):
+        f = self.base / "f.md"
+        f.write_bytes(b"a\r\nb\r\n")
+        self.assertEqual(protocol.eol_like(str(f), "x\ny\n"), "x\r\ny\r\n")
+        for data in (b"a\nb\n", b"a\r\nb\n", b""):
+            f.write_bytes(data)
+            self.assertEqual(protocol.eol_like(str(f), "x\ny\n"), "x\ny\n")
+        self.assertEqual(protocol.eol_like(str(self.base / "missing.md"), "x\n"), "x\n")
+
     def test_diff_words(self):
         a = ["alpha beta gamma delta", "Same line"]
         b = ["alpha BETA gamma DELTA", "Same line"]

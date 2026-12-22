@@ -60,7 +60,7 @@ def git(cwd: pathlib.Path, *args: str) -> str:
         check=True,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
-        text=True,
+        encoding="utf-8",
     ).stdout
 
 
@@ -1068,5 +1068,7 @@ def run_tests() -> int:
 
 
 if __name__ == "__main__":
+    sys.stdout.reconfigure(encoding="utf-8")  # a Windows runner prints in cp1252, which lacks č
+    sys.stderr.reconfigure(encoding="utf-8")
     _reexec_under_xvfb()
     sys.exit(run_tests())

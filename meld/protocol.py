@@ -529,6 +529,15 @@ def _all_crlf(blob: bytes) -> bool:
     return b"\n" in blob and blob.count(b"\r\n") == blob.count(b"\n")
 
 
+def eol_like(user_file: str, text: str) -> str:
+    """`text` with the line ends of the user's file, so the copies beside it never differ in line ends only."""
+    try:
+        crlf = _all_crlf(pathlib.Path(user_file).read_bytes())
+    except OSError:
+        crlf = False
+    return text.replace("\r\n", "\n").replace("\n", "\r\n") if crlf else text
+
+
 def git_index_hash(root: str, rel: str) -> str:
     """The blob hash of `:rel` in the git index, or '' if untracked (cheap: one git call, for polling)."""
     code, out = _run_git(root, ["ls-files", "-s", "--", rel])
