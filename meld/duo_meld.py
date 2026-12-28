@@ -971,19 +971,47 @@ def build_classes():
                 other: (self._iter_at(o_buf, o_start), self._iter_at(o_buf, o_end)),
             }
 
-        def _frame_boxes(self, tv, s: Gtk.TextIter, e: Gtk.TextIter) -> List[Tuple[int, int, int, int]]:
-            """What to outline for [s, e): one box around whole lines, else one per wrapped piece.
+        def _frame_outlines(self, tv, s: Gtk.TextIter, e: Gtk.TextIter) -> List[List[Tuple[int, int]]]:
+            """Polygons to outline for [s, e), without lines between display rows.
 
-            A single box around a fragment that wraps would take in all the text between its two ends.
+            Whole lines make a rectangle. A fragment that wraps is shaped like a selection: it starts
+            at its first character, ends at its last one and fills the rows between. Two rows that do
+            not overlap horizontally stay apart, so that no other text is taken in.
             """
             rects = self._span_rects(tv, s, e)
-            if not rects or not (s.starts_line() and e.ends_line()):
-                return rects
-            x0 = min(x for x, _y, _w, _h in rects)
-            y0 = min(y for _x, y, _w, _h in rects)
-            x1 = max(x + w for x, _y, w, _h in rects)
-            y1 = max(y + h for _x, y, _w, h in rects)
-            return [(x0, y0, x1 - x0, y1 - y0)]
+            if not rects:
+                return []
+            left = min(x for x, _y, _w, _h in rects)
+            right = max(x + w for x, _y, w, _h in rects)
+            whole = s.starts_line() and (e.ends_line() or e.starts_line())
+            rows = []  # [x0, x1, top, bottom]
+            for i, (x, y, w, h) in enumerate(rects):
+                x0 = left if i or whole else x
+                x1 = right if i < len(rects) - 1 or whole else x + w
+                rows.append([x0 - 1, x1 + 1, y, y + h])  # 1 px wider than the text
+            groups = [rows[:1]]
+            for above, row in zip(rows, rows[1:]):
+                if row[1] <= above[0] or row[0] >= above[1]:
+                    groups.append([row])
+                else:
+                    above[3] = row[2]
+                    groups[-1].append(row)
+            outlines = []
+            for group in groups:
+                group[0][2] += 1  # the outer top and bottom edges stay inside their rows
+                group[-1][3] -= 1
+                points = []
+                for _x0, x1, top, bottom in group:
+                    points += [(x1, top), (x1, bottom)]
+                for x0, _x1, top, bottom in reversed(group):
+                    points += [(x0, bottom), (x0, top)]
+                # Drop the points in the middle of a straight side
+                points = [
+                    p for i, p in enumerate(points)
+                    if not (points[i - 1][0] == p[0] == points[(i + 1) % len(points)][0])
+                ]
+                outlines.append(points)
+            return outlines
 
         def _draw_frame(self, tv, cr, span: Tuple[Gtk.TextIter, Gtk.TextIter], sink: bool, colour: str) -> None:
             """Solid frame: source (or either end); dashed: the sink of a one-way transfer."""
@@ -992,8 +1020,11 @@ def build_classes():
             cr.set_line_width(2.0)
             if sink:
                 cr.set_dash([6.0, 4.0])
-            for x, y, w, h in self._frame_boxes(tv, *span):
-                cr.rectangle(x - 1, y + 1, w + 2, max(1, h - 2))
+            for points in self._frame_outlines(tv, *span):
+                cr.new_sub_path()
+                for x, y in points:
+                    cr.line_to(x, y)
+                cr.close_path()
             cr.stroke()
             cr.restore()
 
@@ -1071,6 +1102,9 @@ def build_classes():
                 if not seg.equal(it):
                     x1, y1 = tv.buffer_to_window_coords(win, r1.x, r1.y)
                     x2, _y2 = tv.buffer_to_window_coords(win, r2.x, r2.y)
+                    # A row broken inside a word ends before its last character, such as a URL's "-"
+                    if seg.compare(e) < 0 and not seg.ends_line() and not seg.get_char().isspace():
+                        x2 += r2.width
                     rects.append((x1, y1, max(2, x2 - x1), r1.height))
                 nxt = seg.copy()
                 if not tv.forward_display_line(nxt) or nxt.compare(it) <= 0:

@@ -770,7 +770,7 @@ def run_tests() -> int:
                 key(Gdk.KEY_Alt_L, alt, False)
                 check(not ctrl.arrow_shapes(), "arrow: releasing Alt removes it")
 
-                # A fragment that wraps is outlined piece by piece; whole lines get one box
+                # A frame is one polygon without lines between display rows; whole lines make a rectangle
                 before = duo_meld._buffer_text(tab.textbuffer[1])
                 tab.textbuffer[1].set_text("word " * 80)
                 pump(0.4)
@@ -780,13 +780,45 @@ def run_tests() -> int:
                 s, e = wrap.copy(), wrap.copy()
                 s.backward_chars(10)
                 e.forward_chars(10)
-                boxes = ctrl._frame_boxes(tv, s, e)
+                def widths(outlines):
+                    return [max(x for x, _y in o) - min(x for x, _y in o) for o in outlines]
+
+                short = ctrl._frame_outlines(tv, s, e)
                 check(
-                    len(boxes) == 2 and all(w < 100 for _x, _y, w, _h in boxes),
-                    f"hint: a wrapped fragment is outlined in two short pieces, not one wide box ({boxes})",
+                    len(short) == 2 and all(w < 100 for w in widths(short)),
+                    f"hint: two pieces that do not overlap stay two short boxes ({short})",
                 )
-                whole = ctrl._frame_boxes(tv, *wbuf.get_bounds())
-                check(len(whole) == 1, f"hint: whole lines are outlined with one box ({whole})")
+                e3 = s.copy()
+                tv.forward_display_line(e3)
+                tv.forward_display_line(e3)
+                e3.forward_chars(10)
+                shaped = ctrl._frame_outlines(tv, s, e3)
+                check(
+                    len(shaped) == 1 and len(shaped[0]) == 8,
+                    f"hint: a fragment over three rows is one eight-cornered polygon ({shaped})",
+                )
+                for name, end in (("buffer end", wbuf.get_end_iter()), ("newline", None)):
+                    if end is None:
+                        tab.textbuffer[1].set_text("word " * 80 + "\nnext\n")
+                        pump(0.4)
+                        end = wbuf.get_iter_at_line(1)
+                    whole = ctrl._frame_outlines(tv, wbuf.get_start_iter(), end)
+                    check(
+                        len(whole) == 1 and len(whole[0]) == 4,
+                        f"hint: a wrapped line up to the {name} is one rectangle ({whole})",
+                    )
+                tab.textbuffer[1].set_text("x" * 300)
+                pump(0.4)
+                broken = ctrl._span_rects(tv, *wbuf.get_bounds())
+                row2 = wbuf.get_start_iter()
+                tv.forward_display_line(row2)
+                row2.backward_char()
+                last = tv.get_iter_location(row2)
+                end_x = tv.buffer_to_window_coords(Gtk.TextWindowType.WIDGET, last.x + last.width, last.y)[0]
+                check(
+                    broken[0][0] + broken[0][2] == end_x,
+                    f"hint: a row broken inside a word includes its last character ({broken[0]}, {end_x})",
+                )
                 tab.textbuffer[1].set_text(before)
                 pump(0.3)
 
