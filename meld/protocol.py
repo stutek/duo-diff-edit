@@ -46,7 +46,35 @@ def sessions_dir() -> pathlib.Path:
 
 
 def recovery_dir() -> pathlib.Path:
-    return runtime_base() / "duo-diff-edit-recovery"
+    """On disk, not in the runtime dir: unsaved text must survive a reboot."""
+    env = os.environ.get("XDG_STATE_HOME")
+    state = pathlib.Path(env) if env else pathlib.Path.home() / ".local" / "state"
+    return state / "duo-diff-edit-recovery"
+
+
+def migrate_recovery(old: Optional[pathlib.Path] = None, new: Optional[pathlib.Path] = None) -> int:
+    """Move recovery copies of earlier versions out of the runtime dir, keeping their times."""
+    old = old or runtime_base() / "duo-diff-edit-recovery"
+    new = new or recovery_dir()
+    if old == new or not old.is_dir() or prepare_private_dir(old) or prepare_private_dir(new):
+        return 0
+    moved = 0
+    for root, _dirs, files in os.walk(old):  # does not follow directory symlinks
+        for name in files:
+            source = pathlib.Path(root) / name
+            target = new / source.relative_to(old)
+            try:
+                st = os.lstat(source)
+                if not stat.S_ISREG(st.st_mode):
+                    continue
+                if not target.exists() or target.stat().st_mtime_ns < st.st_mtime_ns:
+                    atomic_write_private(target, source.read_text(encoding="utf-8", errors="replace"))
+                    os.utime(target, ns=(st.st_atime_ns, st.st_mtime_ns))
+                    moved += 1
+                source.unlink()
+            except OSError:
+                continue
+    return moved
 
 
 def prepare_private_dir(path: pathlib.Path) -> Optional[str]:
@@ -271,15 +299,16 @@ def read_recovery(user_file: str, base: Optional[pathlib.Path] = None) -> Option
         return None
     try:
         disk_path = pathlib.Path(user_file)
+        disk_text = None
+        superseded = False
         if disk_path.exists():
-            dst = os.stat(disk_path)
-            if rst.st_mtime_ns <= dst.st_mtime_ns:
-                clear_recovery(user_file, base=root)
-                return None
+            superseded = rst.st_mtime_ns <= os.stat(disk_path).st_mtime_ns
             disk_text = disk_path.read_text(encoding="utf-8", errors="replace")
-        else:
-            disk_text = None
         rec_text = target.read_text(encoding="utf-8", errors="replace")
+        if superseded and rec_text != disk_text:
+            # The file moved on: do not restore over it, but do not destroy the unsaved text either.
+            os.replace(target, f"{target}.superseded")
+            return None
     except OSError:
         return None
     if disk_text is not None and rec_text == disk_text:

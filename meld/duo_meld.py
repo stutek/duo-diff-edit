@@ -2344,6 +2344,7 @@ def build_classes():
                 protocol.recovery_dir(),
             ):
                 protocol.prepare_private_dir(d)
+            protocol.migrate_recovery()
 
         def flush_all_recoveries(self) -> int:
             if self.duo_ctrl is None:

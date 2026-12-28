@@ -54,7 +54,7 @@ Files outside a git repository open cleanly in 2-pane mode (`Proposal | Working`
 With text selected, `Alt+→`, `Alt+←` and `Ctrl+Alt+→` copy the selected lines (always whole lines) as one block instead of the block at the cursor. Inside a changed block, lines pair up by their position in it; a selection that reaches the end of a block takes the rest of the other side.
 
 - **Table-padding preservation & clean wrapping:** copying a word or selection inside a space-padded Markdown table cell rebalances trailing spaces before `|` atomically in the same Undo step, avoiding phantom whitespace conflicts. Excess table-alignment spaces before `|` are also visually collapsed (`size=1` Pango tag, `invisible=False`) so long padded table rows wrap naturally without orphan words while every space byte stays intact on disk, in diffs, and in git.
-- **Unsaved Working-pane crash recovery:** unsaved Working edits are persisted atomically to a private mode-`0600` recovery file (flushed on `SIGTERM`/`SIGINT`), restored into an unsaved buffer on reopen when strictly newer than disk, and removed automatically on manual `Ctrl+S`.
+- **Unsaved Working-pane crash recovery:** unsaved Working edits are persisted atomically to a private mode-`0600` recovery file under `~/.local/state/duo-diff-edit-recovery/` (flushed on `SIGTERM`/`SIGINT`; it survives a reboot), restored into an unsaved buffer on reopen when strictly newer than disk, and removed automatically on manual `Ctrl+S`. If the file changed on disk in the meantime, the copy is not restored but kept there as `<name>.superseded`.
 - **Agent session jump:** an agent passes its session reference with `--session <json>`; Duo Diff Edit validates it and writes `<dir>/duo-diff-edit-sessions/<file>.json` itself, so `↗ <label>` (`Ctrl+Shift+A`) raises the originating window (KDE Plasma 6 KWin via `qdbus6`, safe deep-link URIs, or X11 `wmctrl`).
 - **Claude Code plugin (`plugin/`):** teaches any shell-capable agent the protocol ([SKILL.md](plugin/skills/duo-diff-edit/SKILL.md)) and provides a band of **🖋️🖋️** buttons above the prompt: a click starts the configured skill for a file from the last answer, and that skill's agent opens it in Duo Diff Edit.
 
@@ -99,7 +99,7 @@ claude plugin install duo-diff-edit@duo-diff-edit
 
 ## Protocol
 
-Requests arrive only on the command line (a second launch hands them to the running window over D-Bus); there is no mailbox and no freeze. Duo Diff Edit's own files live under `<dir>`, where `<dir>` is `$XDG_RUNTIME_DIR` (RAM, mode `0700`) or `~/.cache`; agents only read them:
+Requests arrive only on the command line (a second launch hands them to the running window over D-Bus); there is no mailbox and no freeze. Duo Diff Edit's own files live under `<dir>`, where `<dir>` is `$XDG_RUNTIME_DIR` (RAM, mode `0700`) or `~/.cache` (recovery copies alone are on disk, under `~/.local/state`); agents only read them:
 
 - **Command line:** `duo_meld.py --session <json> --proposal <path> <absolute path>`.
 - **Proposals (`<project>/.private/duo-diff-edit/<path from project root>`, or the `--proposal` path):** the only file an agent writes; private (mode `0600`) inside the project's git-ignored `.private/`, so it is never committed. Duo Diff Edit refuses a path outside `.private/`, through a symbolic link, or not ignored by git. Agents write atomically (`cp` + `mv`) at any time; the Left pane reloads silently without moving the Middle pane's cursor or scroll position.

@@ -9,6 +9,7 @@ import sys
 import tempfile
 import time
 import unittest
+import unittest.mock
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "meld"))
@@ -400,11 +401,24 @@ class ProtocolTest(unittest.TestCase):
         self.assertEqual(os.stat(rec_path).st_mode & 0o777, 0o600)
         self.assertEqual(protocol.read_recovery(str(doc), base=rdir), "unsaved edits\n")
 
-        # If disk file is updated externally AFTER recovery, stale recovery is ignored & cleaned
+        # If disk file is updated externally AFTER recovery, it is not restored but the text is kept
         time.sleep(0.02)
         doc.write_text("externally updated\n", encoding="utf-8")
         self.assertIsNone(protocol.read_recovery(str(doc), base=rdir))
         self.assertFalse(rec_path.exists())
+        kept = pathlib.Path(f"{rec_path}.superseded")
+        self.assertEqual(kept.read_text(encoding="utf-8"), "unsaved edits\n")
+
+        # A copy left in the old place moves over with its time, so staleness still works
+        old = self.base / "old-recovery"
+        self.assertTrue(protocol.write_recovery(str(doc), "from before the move\n", base=old))
+        old_time = protocol.recovery_of(str(doc), base=old).stat().st_mtime_ns
+        self.assertEqual(protocol.migrate_recovery(old=old, new=rdir), 1)
+        self.assertEqual(rec_path.stat().st_mtime_ns, old_time)
+        self.assertFalse(protocol.recovery_of(str(doc), base=old).exists())
+        self.assertEqual(protocol.read_recovery(str(doc), base=rdir), "from before the move\n")
+        with unittest.mock.patch.dict(os.environ, {"XDG_STATE_HOME": str(self.base / "state")}):
+            self.assertEqual(protocol.recovery_dir(), self.base / "state" / "duo-diff-edit-recovery")
 
         # Clear removes recovery file cleanly
         time.sleep(0.02)

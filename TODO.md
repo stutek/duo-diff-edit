@@ -7,7 +7,7 @@ tags: [todo, bugs]
 
 # Open points
 
-- [ ] **Recovery copy does not survive a reboot (2026-12-28 12:24:50.627210403).** `protocol.recovery_dir()` is under `$XDG_RUNTIME_DIR` (tmpfs): unsaved Working text survives an app crash, not a reboot, power loss or logout. Related: `read_recovery` deletes the copy when the file on disk is newer. Next: keep recovery under `~/.local/state`, and keep (not delete) a superseded copy.
+- [x] **Recovery copy did not survive a reboot (2026-12-28 12:24:50.627210403).** Fixed the same day: copies live under `~/.local/state` (old ones move over at start), a superseded copy is kept as `<name>.superseded`. A window started before the fix writes to the old place until restarted.
 - [ ] **Open tabs are not restored (2026-12-28 12:24:50.627210403).** After a restart the tabs have to be reopened one by one; a tab whose file was renamed cannot be reopened and its unsaved text stays only in the recovery copy. Next: save the tab list (file, proposal) and restore it on start.
 
 - [ ] **E2E preview checks fail on HEAD too (2026-12-21, Asistent session):** `preview: in-page link scrolls`, `preview: outside link opens outside`, `preview find: counted 11 matches for 'VRSTICA 19'` (163 pass, 3 fail, same on 3c2c774 in a clean worktree). Not investigated.

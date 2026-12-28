@@ -87,6 +87,7 @@ def run_tests() -> int:
         os.environ["XDG_RUNTIME_DIR"] = str(xdg_run)
         os.environ["XDG_DATA_HOME"] = str(xdg_data)
         os.environ["XDG_CONFIG_HOME"] = str(xdg_cfg)
+        os.environ["XDG_STATE_HOME"] = str(tmp_root / "state")  # never the user's recovery copies
 
         repo = tmp_root / "repo"
         repo.mkdir()
