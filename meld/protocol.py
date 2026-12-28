@@ -552,6 +552,48 @@ def git_stage_text(root: str, rel: str, text: str) -> Optional[str]:
     return blob_hash if code == 0 else None
 
 
+def git_index_entry(root: str, rel: str) -> str:
+    """`<mode> <blob>` of `rel` in the git index; '' when absent or unmerged."""
+    code, out = _run_git(root, ["--literal-pathspecs", "ls-files", "-s", "--", rel])
+    fields = out.decode("utf-8", errors="replace").split("\t")[0].split() if code == 0 else []
+    return f"{fields[0]} {fields[1]}" if len(fields) == 3 and fields[2] == "0" else ""
+
+
+def git_head_entry(root: str, rel: str) -> str:
+    """`<mode> <blob>` of `rel` in HEAD; '' when absent (new file, no commit yet)."""
+    code, out = _run_git(root, ["--literal-pathspecs", "ls-tree", "HEAD", "--", rel])
+    fields = out.decode("utf-8", errors="replace").split("\t")[0].split() if code == 0 else []
+    return f"{fields[0]} {fields[2]}" if len(fields) == 3 else ""
+
+
+def git_prepare_commit(root: str, rel: str) -> Tuple[str, str]:
+    """Settle what a commit of `rel` takes; the git index then holds exactly that.
+
+    Returns (kind, entry): "staged" when the user had staged a part (the index is left alone, unstaged
+    changes stay out), "file" when nothing was staged and the file on disk was staged whole, "nothing"
+    when there is no change. On "error" the second value is the reason.
+    """
+    code, _ = _run_git(root, ["rev-parse", "-q", "--verify", "MERGE_HEAD"])
+    code_u, unmerged = _run_git(root, ["--literal-pathspecs", "ls-files", "-u", "--", rel])
+    if code == 0 or code_u != 0 or unmerged.strip():
+        return "error", "a merge is in progress"
+    head, index = git_head_entry(root, rel), git_index_entry(root, rel)
+    # A new file marked with `git add -N` has an empty index entry: nothing is staged yet.
+    if index and index != head and (head or git_index_text(root, rel)[0]):
+        return "staged", index
+    code, _ = _run_git(root, ["--literal-pathspecs", "add", "--", rel])
+    if code != 0:
+        return "error", "git add refused the file (ignored by git, or the index is locked)"
+    index = git_index_entry(root, rel)
+    return ("file", index) if index != head else ("nothing", "")
+
+
+def git_last_commit(root: str, rel: str) -> str:
+    """`<short hash> <subject>` of the last commit that touched `rel`."""
+    code, out = _run_git(root, ["--literal-pathspecs", "log", "-1", "--format=%h %s", "--", rel])
+    return out.decode("utf-8", errors="replace").strip() if code == 0 else ""
+
+
 def merge_agreed_into_index(proposal_text: str, working_text: str, index_text: str) -> Tuple[str, List[Tuple[int, int]]]:
     """Apply only hunks from `working_text` onto `index_text` where `proposal_text` agrees with `working_text`.
 

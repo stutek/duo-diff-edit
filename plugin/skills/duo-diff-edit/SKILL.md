@@ -36,21 +36,30 @@ You write only `$P`. Never write the user's file, and never write Duo Diff Edit'
    There is no freeze: write `$P` whenever a round is ready, and the left side reloads. If the user saved while you built the round, rebuild it: `cmp -s "$P.base" "$F" && mv "$P.new" "$P"`.
    With the left read-only there is no work on it to wait for. Where the user turned that off, do not write while they work on the left: wait until their last `SAVE left` is at least 5 s old. A failed edit ("modified since read") is the right brake: read again and merge.
 3. **The user** takes blocks (`→`), puts their text into your proposal (`←`), stages blocks into git (`→` on the right divider), edits the middle working pane, and saves (`Ctrl+S`).
-4. **Commit** only when the user asks, and only the user's file; your proposal is never committed. At the end delete it (`rm -f "$P"`) and stop the watcher.
+4. **Commit** only when the user asks, in words or with the **⎇ Commit** button (a `COMMIT` event, below), and only the user's file; your proposal is never committed. At the end delete it (`rm -f "$P"`) and stop the watcher.
 
 ## Review on save
 
-Wake on the user's own Ctrl+S (⌘S), never on a disk watcher or a typing pause. Duo Diff Edit appends to `$E`: `<ISO time> SAVE manual left|right <the user's file>` after a Ctrl+S, `<ISO time> PREFER <first>-<last> <file>` when the user puts their own text into your proposal (**Prefer mine**, a rejection), `<ISO time> RESTORE <first>-<last> <file>` when they copy their staged text from the git index back into Working (a rejection of the change in between), and `<ISO time> ACCEPT <first>-<last> <file>` when they take your block (**Accept suggestion**). Only `SAVE manual`, `PREFER` and `RESTORE` lines wake you; `ACCEPT` and pauses never start a round or a new proposal, so the left side does not move while the user works. Wait with a command that exits at its first event line, and re-arm it after each round (in Claude Code a background command notifies only when it exits; or use the Monitor tool, where each stdout line is an event and `-m1` is not needed):
+Wake on the user's own Ctrl+S (⌘S), never on a disk watcher or a typing pause. Duo Diff Edit appends to `$E`: `<ISO time> SAVE manual left|right <the user's file>` after a Ctrl+S, `<ISO time> PREFER <first>-<last> <file>` when the user puts their own text into your proposal (**Prefer mine**, a rejection), `<ISO time> RESTORE <first>-<last> <file>` when they copy their staged text from the git index back into Working (a rejection of the change in between), `<ISO time> COMMIT <blob> <file>` when they click **⎇ Commit**, and `<ISO time> ACCEPT <first>-<last> <file>` when they take your block (**Accept suggestion**). Only `SAVE manual`, `PREFER`, `RESTORE` and `COMMIT` lines wake you; `ACCEPT` and pauses never start a round or a new proposal, so the left side does not move while the user works. Wait with a command that exits at its first event line, and re-arm it after each round (in Claude Code a background command notifies only when it exits; or use the Monitor tool, where each stdout line is an event). `S` is the time of the last line you handled, or `date -u +%FT%T.%3NZ` when you first arm it, so an event that came while you were busy wakes you at once instead of being lost:
 
 ```bash
-exec 3< <(exec tail -n0 -F "$E" 2>/dev/null); T=$!
-while IFS= read -r l <&3; do case "$l" in *" SAVE manual left $F"|*" SAVE manual right $F"|*" PREFER "*" $F"|*" RESTORE "*" $F") echo "$l"; break;; esac; done
+S='<time>'
+exec 3< <(exec tail -n 1000 -F "$E" 2>/dev/null); T=$!
+while IFS= read -r l <&3; do [[ "${l%% *}" > "$S" ]] || continue; case "$l" in *" SAVE manual left $F"|*" SAVE manual right $F"|*" PREFER "*" $F"|*" RESTORE "*" $F"|*" COMMIT "*" $F") echo "$l"; break;; esac; done
 kill "$T"   # stop tail: a tail left alive keeps the background command open, so it never notifies
 ```
 
 - `SAVE manual right`: the user's file changed (blocks taken, their own text). Read the lines `ACCEPT`, `PREFER` and `RESTORE` since your last round from the file, judge the change against the project's own criteria, then propose the next round (step 2). `SAVE manual left`: the user kept work on your proposal: keep it, and build the next round on it.
 - `PREFER`: rethink that block: propose something better, or say plainly why yours is, and otherwise let theirs stand.
 - `RESTORE`: the user went back to their staged text on those lines, rejecting what changed there since (often a block they took from you): do not propose it again unchanged.
+- `COMMIT <blob>`: the user's click is their request to commit; do it now, before any review round, and do not ask again. Duo Diff Edit has already saved the file (no `SAVE` line comes with it) and put into the git index what goes in: the blocks the user staged, or the whole file when none were. Commit exactly that `<blob>`, not the working file, which may hold unstaged or newer text. Read `git -C "$R" diff "HEAD:<path>" <blob>` (`git show <blob>` for a new file) and `git -C "$R" log --oneline -10`, and write the message in the repository's own style, with the attribution lines your host asks for. The temporary index keeps other files' staged changes out of the commit and leaves them staged:
+  ```bash
+  B='<blob>'; REL="${F#"$R"/}"; M="$(git -C "$R" --literal-pathspecs ls-files -s -- "$REL" | cut -d' ' -f1)"
+  export GIT_INDEX_FILE="$(git -C "$R" rev-parse --absolute-git-dir)/duo-commit-index"
+  git -C "$R" read-tree HEAD && git -C "$R" update-index --add --cacheinfo "$M,$B,$REL" && git -C "$R" commit -m '<message>'; RC=$?
+  rm -f "$GIT_INDEX_FILE"; unset GIT_INDEX_FILE; (exit $RC)
+  ```
+  The window sees the new commit by itself and shows its hash and message. The click asks for a commit, not a push: push only when the repository's own rules say so. If you do not commit (a secret in the diff, a failing hook), say why at once: the window only reports that no commit came. Text the user left unstaged is not rejected, only not committed yet. Then review what changed since your last round as after a save.
 - **Learn:** compare what the user took, rewrote or left with your last proposal for the same place. When they rewrite the same kind of proposal a second time, record it as a rule or preference in the project's rules file and say so in your answer.
 
 ## Configure: what a 🖋️🖋️ click starts (skill, model, effort)

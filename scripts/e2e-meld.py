@@ -21,12 +21,15 @@ Ports the full scenario matrix of test/e2e-ui/run.js to the 3-pane Meld frontend
  13. Manual Save persists Working file and emits `SAVE manual right` (and Left -> `SAVE manual left`)
  14. Agent session jump button: hidden without session, shown on register, updated live on takeover
  15. Second launch for the same 200-line file preserves cursor & single tab; brings behind-tab forward
+ 20. Commit button: unsaved text, partly staged index, nothing to commit, no agent, file outside git;
+     the skill's own watch and commit commands play the agent
  16. 2-pane fallback for a Markdown file outside any git repository
 """
 from __future__ import annotations
 
 import os
 import pathlib
+import re
 import shutil
 import stat
 import subprocess
@@ -1169,6 +1172,100 @@ def run_tests() -> int:
                     "recovery: manual save wrote disk and removed recovery file",
                 )
                 check(rec_doc.read_text(encoding="utf-8") == unsaved_txt, "recovery: saved text matches recovered edits")
+
+                # 20. Commit button. The agent is played by the two shell blocks of SKILL.md, run as written there.
+                skill = (ROOT / "plugin" / "skills" / "duo-diff-edit" / "SKILL.md").read_text(encoding="utf-8")
+                blocks = re.findall(r"```bash\n(.*?)```", skill, re.S)
+                watch_sh = next(b for b in blocks if "tail -n" in b)
+                commit_sh = next(b for b in blocks if "GIT_INDEX_FILE" in b)
+                com_doc = repo / "commit me.md"
+                com_doc.write_text("one\ntwo\nthree\n", encoding="utf-8")
+                foreign = repo / "foreign.md"
+                foreign.write_text("foreign\n", encoding="utf-8")
+                git(repo, "add", ".")
+                git(repo, "commit", "-qm", "commit base")
+                foreign.write_text("foreign staged\n", encoding="utf-8")
+                git(repo, "add", "foreign.md")
+                app.open_from_cli([str(com_doc)])
+                com = wctrl.duo_tabs[str(com_doc)]
+                cbuf = com.doc.textbuffer[1]
+                wait_until(lambda: len(com._loaded_panes) == 3 and duo_meld._buffer_text(cbuf).startswith("one"))
+                pump(0.3)
+                env = {**os.environ, "F": str(com_doc), "R": str(repo), "E": str(protocol.events_file()),
+                       "GIT_AUTHOR_NAME": "e2e", "GIT_AUTHOR_EMAIL": "e2e@example.invalid",
+                       "GIT_COMMITTER_NAME": "e2e", "GIT_COMMITTER_EMAIL": "e2e@example.invalid"}
+
+                def events() -> list:
+                    log = protocol.events_file()
+                    lines = log.read_text(encoding="utf-8").splitlines() if log.exists() else []
+                    return [ln for ln in lines if ln.endswith(f" {com_doc}")]
+
+                def agent_commits(line: str, message: str) -> None:
+                    script = commit_sh.replace("<blob>", line.split()[2]).replace("<message>", message)
+                    res = subprocess.run(["bash", "-c", script], env=env, cwd=repo, capture_output=True, text=True)
+                    check(res.returncode == 0, f"commit: the skill's commit command succeeds ({res.stderr.strip()})")
+
+                check(wctrl.commit_button.get_visible(), "commit: button shown for a file in git")
+                wctrl.commit_button.clicked()
+                check(wctrl.commit_button.get_label() == "Commit: nothing new" and not events(), "commit: nothing to commit, no event")
+
+                # Unsaved text, nothing staged: saved first, whole file, one COMMIT line and no SAVE before it
+                since = protocol.event_line("", "").split()[0]
+                watcher = subprocess.Popen(["bash", "-c", watch_sh.replace("<time>", since)], env=env, stdout=subprocess.PIPE, text=True)
+                cbuf.set_text("ONE\ntwo\nthree")
+                wctrl.commit_button.clicked()
+                check(wait_until(lambda: len(events()) == 1), "commit: the click on unsaved text sent one event")
+                line = events()[0]
+                check(" COMMIT " in line, f"commit: the event is COMMIT, not SAVE ({line})")
+                check(com_doc.read_text(encoding="utf-8") == "ONE\ntwo\nthree\n", "commit: unsaved text was saved first")
+                check("whole file" in wctrl.commit_button.get_label(), f"commit: request shown ({wctrl.commit_button.get_label()})")
+                check(watcher.wait(timeout=10) == 0 and watcher.stdout.read().strip() == line, "commit: the skill's watcher woke on it")
+                wctrl.commit_button.clicked()
+                check(len(events()) == 1, "commit: a second click while waiting sends nothing")
+                cbuf.set_text("ONE\ntwo\nthree\nwritten after the click")
+                agent_commits(line, "Agent message")
+                check(wait_until(lambda: wctrl.commit_button.get_label().startswith("✓ Commit ")), "commit: done is shown")
+                check(wctrl.commit_button.get_tooltip_text().endswith(" Agent message"), f"commit: hash and message shown ({wctrl.commit_button.get_tooltip_text()})")
+                check(git(repo, "show", "HEAD:commit me.md") == "ONE\ntwo\nthree\n", "commit: text written after the click stayed out")
+                check(git(repo, "show", "--name-only", "--format=", "HEAD").split("\n")[0] == "commit me.md"
+                      and git(repo, "diff", "--cached", "--name-only").split() == ["foreign.md"],
+                      "commit: another file's staged change stayed staged and out of the commit")
+
+                # Partly staged: only the staged text, the rest stays in Working
+                cbuf.set_text("ONE\nTWO\nTHREE")
+                check(wctrl.commit_button.get_label() == "⎇ Commit", "commit: the old outcome disappears when the text changes")
+                protocol.git_stage_text(str(repo), "commit me.md", "ONE\nTWO\nthree\n")
+                wctrl.commit_button.clicked()
+                check(wait_until(lambda: len(events()) == 2), "commit: partly staged, request sent")
+                check("staged only" in wctrl.commit_button.get_label(), f"commit: says only staged blocks go ({wctrl.commit_button.get_label()})")
+
+                # No agent took it: say so, and let another click ask again
+                com._commit_wait = (com._commit_wait[0], time.monotonic())
+                check(wait_until(lambda: "no agent" in wctrl.commit_button.get_label()), "commit: no agent is reported")
+                wctrl.commit_button.clicked()
+                check(wait_until(lambda: len(events()) == 3), "commit: a click after that asks again")
+                # The agent was busy meanwhile: a watcher started late still finds the request
+                late = subprocess.run(["bash", "-c", watch_sh.replace("<time>", line.split()[0])], env=env, capture_output=True, text=True, timeout=10)
+                check(late.stdout.strip() == events()[1], f"commit: a watcher armed late finds the missed request ({late.stdout.strip()})")
+                agent_commits(events()[2], "Only the staged part")
+                check(wait_until(lambda: "Only the staged part" in wctrl.commit_button.get_tooltip_text()), "commit: partial commit shown")
+                check(git(repo, "show", "HEAD:commit me.md") == "ONE\nTWO\nthree\n", "commit: only the staged text was committed")
+                check(com_doc.read_text(encoding="utf-8") == "ONE\nTWO\nTHREE\n", "commit: the unstaged change stayed in the file")
+
+                # The file changed on disk under unsaved text: Meld asks, no commit is requested
+                bars = len(shown_bars)
+                com_doc.write_text("changed elsewhere\n", encoding="utf-8")
+                # Meld learns of it from its file monitor; a save before that opens a modal error, which hangs the run
+                check(wait_until(lambda: not cbuf.data.current_on_disk()), "commit: Meld noticed the change on disk")
+                cbuf.set_text("mine")
+                wctrl.commit_button.clicked()
+                pump(0.3)
+                check("not saved" in wctrl.commit_button.get_label() and len(events()) == 3, f"commit: failed save sends nothing ({wctrl.commit_button.get_label()})")
+                del shown_bars[bars:]  # Meld's own question about the changed file belongs here
+
+                app.open_from_cli([str(plain_doc)])
+                pump(0.3)
+                check(not wctrl.commit_button.get_visible(), "commit: no button outside git")
             except Exception as exc:
                 import traceback
                 traceback.print_exc()

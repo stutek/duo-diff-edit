@@ -155,6 +155,52 @@ class ProtocolTest(unittest.TestCase):
         self.assertEqual(h2_check, h2)
         self.assertEqual(f.read_text(encoding="utf-8"), "# Title\n\nOriginal line.\n")
 
+    def test_prepare_commit(self):
+        repo = self.base / "repo"
+        repo.mkdir()
+        git(repo, "init", "-q")
+        f, other = repo / "a[1].md", repo / "a1.md"  # the name is also a glob that matches the other file
+        f.write_text("one\ntwo\n", encoding="utf-8")
+        other.write_text("other\n", encoding="utf-8")
+        root, rel = protocol.git_info(str(f))
+
+        # No commit yet, untracked file: staged whole, and nothing else with it
+        kind, entry = protocol.git_prepare_commit(root, rel)
+        self.assertEqual((kind, entry), ("file", protocol.git_index_entry(root, rel)))
+        self.assertEqual(git(repo, "ls-files").split(), ["a[1].md"])
+        self.assertEqual(protocol.git_head_entry(root, rel), "")
+        git(repo, "add", ".")
+        git(repo, "commit", "-qm", "init")
+        self.assertEqual(protocol.git_head_entry(root, rel), entry)
+        self.assertTrue(protocol.git_last_commit(root, rel).endswith(" init"))
+
+        self.assertEqual(protocol.git_prepare_commit(root, rel), ("nothing", ""))
+
+        # Changed on disk, nothing staged: the whole file; another file's change stays out of the index
+        f.write_text("ONE\nTWO\n", encoding="utf-8")
+        other.write_text("changed\n", encoding="utf-8")
+        self.assertEqual(protocol.git_prepare_commit(root, rel)[0], "file")
+        self.assertEqual(protocol.git_index_text(root, rel)[0], "ONE\nTWO\n")
+        self.assertEqual(git(repo, "diff", "--cached", "--name-only").split(), ["a[1].md"])
+
+        # Partly staged: the index stays as the user left it
+        protocol.git_stage_text(root, rel, "ONE\ntwo\n")
+        self.assertEqual(protocol.git_prepare_commit(root, rel)[0], "staged")
+        self.assertEqual(protocol.git_index_text(root, rel)[0], "ONE\ntwo\n")
+
+        # `git add -N` stages no content, so the file goes whole
+        new = repo / "new.md"
+        new.write_text("new\n", encoding="utf-8")
+        git(repo, "add", "-N", "new.md")
+        self.assertEqual(protocol.git_prepare_commit(root, "new.md")[0], "file")
+
+        # A file git ignores, and a merge in progress, are refused with a reason
+        (repo / ".gitignore").write_text("secret.md\n", encoding="utf-8")
+        (repo / "secret.md").write_text("x\n", encoding="utf-8")
+        self.assertEqual(protocol.git_prepare_commit(root, "secret.md")[0], "error")
+        (repo / ".git" / "MERGE_HEAD").write_text(git(repo, "rev-parse", "HEAD"), encoding="utf-8")
+        self.assertEqual(protocol.git_prepare_commit(root, rel), ("error", "a merge is in progress"))
+
     def test_diff_words(self):
         a = ["alpha beta gamma delta", "Same line"]
         b = ["alpha BETA gamma DELTA", "Same line"]

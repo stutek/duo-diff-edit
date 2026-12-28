@@ -47,6 +47,7 @@ Files outside a git repository open cleanly in 2-pane mode (`Proposal | Working`
 | Stage word/fragment (Middle → Right)          | —                            | `Ctrl+Shift+Alt+→` (or `Shift+Alt+→` when no Left diff) |
 | Restore staged word/fragment (Right → Middle) | —                            | `Ctrl+Shift+Alt+←` (from Middle or Right)               |
 | Stage all agreed lines                        | `✓ Stage` in header          | `Ctrl+Shift+G`                                          |
+| Ask the agent to commit the file              | `⎇ Commit` in header         | —                                                       |
 | Toggle Markdown Preview window                | `👁 Preview` in header       | `Ctrl+Shift+V`                                          |
 | Search / zoom inside Markdown Preview         | `Ctrl+scroll` (zoom)         | `Ctrl+F` (`Enter`/`Shift+Enter`/`F3`), `Ctrl+`/`-`/`0`  |
 | Jump to owning agent session                  | `↗ <label>` in header        | `Ctrl+Shift+A`                                          |
@@ -57,6 +58,7 @@ While `Alt` (blocks) or `Shift+Alt` (words) is held, a frame replaces the cursor
 
 - **Table-padding preservation & clean wrapping:** copying a word or selection inside a space-padded Markdown table cell rebalances trailing spaces before `|` atomically in the same Undo step, avoiding phantom whitespace conflicts. Excess table-alignment spaces before `|` are also visually collapsed (`size=1` Pango tag, `invisible=False`) so long padded table rows wrap naturally without orphan words while every space byte stays intact on disk, in diffs, and in git.
 - **Unsaved Working-pane crash recovery:** unsaved Working edits are persisted atomically to a private mode-`0600` recovery file under `~/.local/state/duo-diff-edit-recovery/` (flushed on `SIGTERM`/`SIGINT`; it survives a reboot), restored into an unsaved buffer on reopen when strictly newer than disk, and removed automatically on manual `Ctrl+S`. If the file changed on disk in the meantime, the copy is not restored but kept there as `<name>.superseded`.
+- **Commit by the agent:** `⎇ Commit` saves the file and asks the agent to commit it; the agent reads the diff and writes the message. With blocks staged, only those are committed, otherwise the whole file; the Right pane shows exactly what goes in, and neither text written after the click nor other files' staged changes join it. The button itself shows the request, then the new commit's hash, or `⚠ Commit: no agent` after 90 s (message and details in its tooltip). The button never pushes and is hidden outside git.
 - **Agent session jump:** an agent passes its session reference with `--session <json>`; Duo Diff Edit validates it and writes `<dir>/duo-diff-edit-sessions/<file>.json` itself, so `↗ <label>` (`Ctrl+Shift+A`) raises the originating window (KDE Plasma 6 KWin via `qdbus6`, safe deep-link URIs, or X11 `wmctrl`).
 - **Claude Code plugin (`plugin/`):** teaches any shell-capable agent the protocol ([SKILL.md](plugin/skills/duo-diff-edit/SKILL.md)) and provides a band of **🖋️🖋️** buttons above the prompt: a click starts the configured skill for a file from the last answer, and that skill's agent opens it in Duo Diff Edit.
 
@@ -105,7 +107,7 @@ Requests arrive only on the command line (a second launch hands them to the runn
 
 - **Command line:** `duo_meld.py --session <json> --proposal <path> <absolute path>`.
 - **Proposals (`<project>/.private/duo-diff-edit/<path from project root>`, or the `--proposal` path):** the only file an agent writes; private (mode `0600`) inside the project's git-ignored `.private/`, so it is never committed. Duo Diff Edit refuses a path outside `.private/`, through a symbolic link, or not ignored by git. Agents write atomically (`cp` + `mv`) at any time; the Left pane reloads silently without moving the Middle pane's cursor or scroll position.
-- **Events (`<dir>/duo-diff-edit-events/saves`):** appends `<ISO time> <EVENT> <your file>` for `SAVE manual right|left`, `ACCEPT <first>-<last>`, `PREFER <first>-<last>`, `RESTORE <first>-<last>` (staged text copied back into Working), and `STAGE <first>-<last>`.
+- **Events (`<dir>/duo-diff-edit-events/saves`):** appends `<ISO time> <EVENT> <your file>` for `SAVE manual right|left`, `ACCEPT <first>-<last>`, `PREFER <first>-<last>`, `RESTORE <first>-<last>` (staged text copied back into Working), `STAGE <first>-<last>`, and `COMMIT <blob>` (the user asks for a commit of that git blob, the file's entry in the index; the save it includes gets no `SAVE` line). There is no reply message: the window sees the commit in `HEAD`.
 - **Sessions (`<dir>/duo-diff-edit-sessions/<absolute path>.json`):** written by Duo Diff Edit from `--session`: JSON metadata (`label`, `app`, `window_title`, `resource_class`, `pid`, `url`) powering the `↗ <label>` header button.
 
 Security boundaries and refused inputs: [SECURITY.md](SECURITY.md).

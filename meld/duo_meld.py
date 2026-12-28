@@ -10,7 +10,7 @@ forking Meld's source tree:
   - Markdown (and any other) syntax highlighting applied to all panes
   - Command line as the only agent interface (`--session`, `--proposal` in the project's
     git-ignored `.private/`; a later launch hands its argv to the running window over D-Bus),
-    silent left reload, events log (`SAVE manual`, `ACCEPT`, `PREFER`, `RESTORE`, `STAGE`),
+    silent left reload, events log (`SAVE manual`, `ACCEPT`, `PREFER`, `RESTORE`, `STAGE`, `COMMIT`),
     word-by-word navigation/copy (`Shift+Alt+arrows`), and one-click jump back to
     the owning agent session (`↗ <label>`, `Ctrl+Shift+A`).
 
@@ -51,6 +51,7 @@ APP_ID = "io.github.stutek.DuoDiffEdit"
 APP_NAME = "Duo Diff Edit"
 LINKMAP_WIDTH = 4        # Meld default is 50 px
 ACTIONGUTTER_WIDTH = 13  # Meld default is 20 px; 12 px arrow icons need 13 px (11 px button + 1 px each side)
+COMMIT_WAIT_S = 90       # a commit request without a commit after this long is reported as not taken
 LINENUM_XPAD = 1         # Meld default is 3 px on each side of the line numbers
 WORD_YELLOW = "#fef08a"  # word differs Proposal <-> Working
 WORD_GREEN = "#bbf7d0"   # word differs Working <-> git index
@@ -300,6 +301,7 @@ def build_classes():
             wrap_lines: bool = True,
             show_line_numbers: bool = True,
             on_session_changed: Optional[Callable[[], None]] = None,
+            on_commit_status: Optional[Callable[[], None]] = None,
             on_working_changed: Optional[Callable[["DuoDiffController"], None]] = None,
             on_working_scrolled: Optional[Callable[["DuoDiffController", int], None]] = None,
         ):
@@ -311,6 +313,11 @@ def build_classes():
             self.git_shadow = git_shadow
             self.proposal_read_only = proposal_read_only
             self._on_session_changed = on_session_changed
+            self._on_commit_status = on_commit_status
+            self.commit_status = ""  # short, the button's label; the tooltip carries the detail
+            self.commit_detail = ""
+            self._commit_after_save = False
+            self._commit_wait: Optional[Tuple[str, float]] = None  # (index entry, deadline)
             self._on_working_changed = on_working_changed
             self._on_working_scrolled = on_working_scrolled
             self._suppress_preview_scroll_until = 0.0
@@ -518,6 +525,7 @@ def build_classes():
             self._timers.append(GLib.timeout_add(600, self._poll_session))
             if self.pane_git is not None:
                 self._timers.append(GLib.timeout_add(1000, self._poll_git_index))
+                self._timers.append(GLib.timeout_add(1000, self._poll_commit))
             doc.connect("destroy", self._on_destroy)
 
         def _on_destroy(self, *_args) -> None:
@@ -1153,6 +1161,8 @@ def build_classes():
             return False
 
         def _on_working_buffer_changed(self, *_args) -> None:
+            if self.commit_status and self._commit_wait is None:
+                self._set_commit_status("")  # the outcome of the last request; it says nothing about new text
             ctx = GLib.MainContext.default()
             # Debounced crash/restart recovery backup while Working buffer is modified
             if self.doc.textbuffer[self.pane_working].get_modified():
@@ -1525,6 +1535,63 @@ def build_classes():
             protocol.emit_event(f"STAGE 1-{lines}", self.user_file)
             return True
 
+        # --- Commit request: the agent writes the message and commits ------------
+
+        def _set_commit_status(self, text: str, detail: str = "") -> None:
+            self.commit_status, self.commit_detail = text, detail
+            if self._on_commit_status is not None:
+                self._on_commit_status()
+
+        def request_commit(self) -> bool:
+            """Save, then ask the agent to commit what the git index holds for this file (`COMMIT` event)."""
+            if self.pane_git is None or self._commit_after_save:
+                return False
+            if not self.doc.textbuffer[self.pane_working].get_modified():
+                return self._send_commit_request()
+            self._commit_after_save = True  # goes on in _file_saved_cb
+            if self.doc.save_file(self.pane_working):
+                return True
+            self._commit_after_save = False
+            self._set_commit_status("⚠ Commit: not saved", "Commit not requested: save the file first.")
+            return False
+
+        def _send_commit_request(self) -> bool:
+            kind, entry = protocol.git_prepare_commit(self.git_root, self.git_rel)
+            self._poll_git_index()  # Right shows at once what the commit will take
+            if kind == "error":
+                self._set_commit_status("⚠ Commit: not possible", f"Commit not requested: {entry}.")
+                return False
+            if kind == "nothing":
+                self._commit_wait = None
+                self._set_commit_status("Commit: nothing new", "Nothing to commit: the file equals the last commit.")
+                return False
+            if self._commit_wait is not None and self._commit_wait[0] == entry and time.monotonic() < self._commit_wait[1]:
+                return False  # the same request is already waiting
+            if not protocol.emit_event(f"COMMIT {entry.split()[1]}", self.user_file):
+                self._set_commit_status("⚠ Commit: not sent", "Commit not requested: cannot write the events file.")
+                return False
+            self._commit_wait = (entry, time.monotonic() + COMMIT_WAIT_S)
+            what = "staged only" if kind == "staged" else "whole file"
+            self._set_commit_status(f"⏳ Commit: {what}", f"Commit requested ({what}); waiting for the agent.")
+            return True
+
+        def _poll_commit(self) -> bool:
+            """The commit itself is the agent's answer: HEAD holds the requested entry."""
+            if self._commit_wait is None:
+                return True
+            entry, deadline = self._commit_wait
+            if protocol.git_head_entry(self.git_root, self.git_rel) == entry:
+                self._commit_wait = None
+                last = protocol.git_last_commit(self.git_root, self.git_rel)
+                self._set_commit_status(f"✓ Commit {last.split(' ')[0]}", f"Committed: {last}")
+            elif time.monotonic() >= deadline and not self.commit_status.startswith("⚠"):
+                self._set_commit_status(
+                    "⚠ Commit: no agent",
+                    f"No commit after {COMMIT_WAIT_S} s: no agent took the request, or it is still busy. "
+                    "See its session (Ctrl+Shift+A) or click Commit again.",
+                )
+            return True
+
         def _working_line_span(self, src: int, dst: int, chunk) -> Tuple[int, int]:
             if dst == self.pane_working:
                 first = chunk.start_b + 1
@@ -1669,8 +1736,16 @@ def build_classes():
         def _file_saved_cb(self, saver, result, user_data):
             self._orig_file_saved_cb(saver, result, user_data)
             pane = user_data[0]
-            if pane == self.pane_working and not self.doc.textbuffer[pane].get_modified():
+            if pane != self.pane_working:
+                return
+            saved = not self.doc.textbuffer[pane].get_modified()
+            commit, self._commit_after_save = self._commit_after_save, False
+            if saved:
                 protocol.clear_recovery(self.user_file)
+            if commit and not saved:
+                self._set_commit_status("⚠ Commit: not saved", "Commit not requested: save the file first.")
+            # A sent COMMIT covers its own save: a SAVE line before it would wake the agent for a review first.
+            if saved and not (commit and self._send_commit_request()):
                 protocol.emit_event("SAVE manual right", self.user_file)
 
         # --- Word-by-word navigation & copy (Shift+Alt+arrows) ------------------
@@ -2200,6 +2275,10 @@ def build_classes():
             self.stage_button.set_tooltip_text("Stage all agreed lines into git index (Ctrl+Shift+G)")
             self.stage_button.connect("clicked", self._on_stage_clicked)
 
+            self.commit_button = Gtk.Button()
+            self.commit_button.set_no_show_all(True)
+            self.commit_button.connect("clicked", self._on_commit_clicked)
+
             self.preview_button = Gtk.ToggleButton(label="👁 Preview")
             self.preview_button.set_tooltip_text("Toggle synced Markdown preview window (Ctrl+Shift+V)")
             self.preview_button.connect("toggled", self._on_preview_toggled)
@@ -2212,6 +2291,7 @@ def build_classes():
             if isinstance(header, Gtk.HeaderBar):
                 header.pack_end(self.agent_jump_button)
                 header.pack_end(self.preview_button)
+                header.pack_end(self.commit_button)
                 header.pack_end(self.stage_button)
                 self.preview_button.show()
             window.notebook.connect("switch-page", self._on_switch_page)
@@ -2284,6 +2364,21 @@ def build_classes():
             ctrl = self._active_duo_tab()
             return ctrl.stage_agreed() if ctrl is not None else False
 
+        def _on_commit_clicked(self, *_args) -> bool:
+            ctrl = self._active_duo_tab()
+            return ctrl.request_commit() if ctrl is not None else False
+
+        def refresh_commit_status(self) -> None:
+            """The button itself carries the state: a separate header label shrinks to nothing in a narrow window."""
+            ctrl = self._active_duo_tab()
+            status, detail = (ctrl.commit_status, ctrl.commit_detail) if ctrl is not None else ("", "")
+            self.commit_button.set_label(status or "⎇ Commit")
+            self.commit_button.set_tooltip_text(
+                detail
+                or "Save and ask the agent to commit this file; the agent writes the message.\n"
+                "With staged blocks only those are committed, otherwise the whole file."
+            )
+
         def _ensure_preview(self):
             if self.preview_win is not None:
                 return self.preview_win
@@ -2353,8 +2448,11 @@ def build_classes():
             ctrl = self._active_duo_tab()
             if ctrl is not None and ctrl.pane_git is not None:
                 self.stage_button.show()
+                self.commit_button.show()
             else:
                 self.stage_button.hide()
+                self.commit_button.hide()
+            self.refresh_commit_status()
             sess = ctrl.agent_session if ctrl is not None else None
             if sess:
                 self.agent_jump_button.set_label(f"↗ {sess['label']}")
@@ -2409,6 +2507,7 @@ def build_classes():
                 git_shadow=git_shadow,
                 proposal_read_only=self.proposal_read_only,
                 on_session_changed=self.refresh_agent_button,
+                on_commit_status=self.refresh_commit_status,
                 on_working_changed=self.refresh_preview,
                 on_working_scrolled=self._on_tab_scrolled,
             )
