@@ -724,7 +724,37 @@ def run_tests() -> int:
                     f"hint: hovering an arrow frames source and sink, Middle is the sink ({framed})",
                 )
                 check(ctrl.hover_hint()[2] == duo_meld.FRAME_YELLOW, "hint: a proposal transfer is framed yellow")
+                shapes = ctrl.arrow_shapes()
+                check(
+                    [(d, c) for _x, _y, d, c in shapes] == [(1, duo_meld.FRAME_YELLOW)],
+                    f"arrow: hovering draws one yellow arrow pointing to Middle ({shapes})",
+                )
+                check(
+                    all(max(p.get_pixels()) == 0 for g in tab.actiongutter for p in g.action_map.values())
+                    and gutter.buttons,
+                    "arrow: the other arrows are blank meanwhile, still clickable",
+                )
+                tick = ctrl._arrow_tick
+                pump(0.4)
+                check(ctrl._arrow_tick > tick, "arrow: it is animated")
                 gutter.pointer_chunk = None
+                ctrl._on_gutter_hover()
+                pump(0.1)
+                check(
+                    not ctrl.arrow_shapes() and ctrl._arrow_timer is None
+                    and all(max(p.get_pixels()) > 0 for g in tab.actiongutter for p in g.action_map.values()),
+                    "arrow: leaving restores Meld's arrows and stops the animation",
+                )
+                key(Gdk.KEY_Alt_L, none, True)
+                b1h.place_cursor(b1h.get_iter_at_line_offset(1, 7))
+                ctrl._refresh_transfer_hint()
+                pump(0.6)
+                check(
+                    sorted(d for _x, _y, d, _c in ctrl.arrow_shapes()) == [-1, 1],
+                    f"arrow: Alt in Middle allows both directions, so both arrows ({ctrl.arrow_shapes()})",
+                )
+                key(Gdk.KEY_Alt_L, alt, False)
+                check(not ctrl.arrow_shapes(), "arrow: releasing Alt removes it")
 
                 # 18b5. Only the git index differs: the same Alt now frames in green; the git pane frames nothing
                 middle = duo_meld._buffer_text(tab.textbuffer[1])
@@ -746,6 +776,13 @@ def run_tests() -> int:
                 key(Gdk.KEY_Alt_L, none, True)
                 check(not ctrl.transfer_hint()[0], "hint: Alt in the git pane transfers nothing, so frames nothing")
                 key(Gdk.KEY_Alt_L, alt, False)
+                ctrl.set_transfer_hint("stage-word")
+                pump(0.2)
+                check(
+                    ctrl.transfer_hint()[1] == 1 and [d for _x, _y, d, _c in ctrl.arrow_shapes()] == [-1],
+                    f"arrow: in the git pane Ctrl+Shift+Alt restores towards Middle ({ctrl.arrow_shapes()})",
+                )
+                ctrl.set_transfer_hint(None)
                 tab.focus_pane = tv1
                 tv1.grab_focus()
 

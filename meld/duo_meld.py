@@ -37,7 +37,7 @@ gi.require_version("GtkSource", "4")
 gi.require_version("Pango", "1.0")
 gi.require_version("PangoCairo", "1.0")
 
-from gi.repository import Gdk, Gio, GLib, Gtk, GtkSource, Pango, PangoCairo  # noqa: E402
+from gi.repository import Gdk, GdkPixbuf, Gio, GLib, Gtk, GtkSource, Pango, PangoCairo  # noqa: E402
 import cairo  # noqa: E402
 
 HERE = pathlib.Path(__file__).resolve().parent
@@ -51,6 +51,8 @@ APP_ID = "io.github.stutek.DuoDiffEdit"
 APP_NAME = "Duo Diff Edit"
 LINKMAP_WIDTH = 4        # Meld default is 50 px
 ACTIONGUTTER_WIDTH = 13  # Meld default is 20 px; 12 px arrow icons need 13 px (11 px button + 1 px each side)
+ARROW_WIDTH, ARROW_HEIGHT = 13, 12  # the pending transfer's arrow at rest; it grows to twice that
+ARROW_FRAMES, ARROW_FRAME_MS = 16, 50  # one growth takes 0.8 s
 COMMIT_WAIT_S = 90       # a commit request without a commit after this long is reported as not taken
 LINENUM_XPAD = 1         # Meld default is 3 px on each side of the line numbers
 WORD_YELLOW = "#fef08a"  # word differs Proposal <-> Working
@@ -326,6 +328,10 @@ def build_classes():
             self._recovery_checked = False
             self._loaded_panes: set = set()
             self._hint: Optional[Tuple[int, str]] = None
+            self._arrows: List[Tuple[Gtk.Widget, int, Gtk.TextIter, str]] = []  # see _arrow_specs()
+            self._arrow_timer: Optional[int] = None
+            self._arrow_tick = 0
+            self._hidden_icons: Dict[Gtk.Widget, dict] = {}
             self.recovered_on_load = False
             self.pane_proposal = 0
             self.pane_working = 1
@@ -457,6 +463,7 @@ def build_classes():
                         g._handle1.draw(cr)
                     if hasattr(g, "_handle2"):
                         g._handle2.draw(cr)
+                    self._draw_arrows(g, cr)  # last: the enlarged arrow overlaps the neighbouring widgets
                     return True
 
                 grid.connect("draw", _on_grid_draw)
@@ -544,6 +551,9 @@ def build_classes():
                 if ctx.find_source_by_id(tid) is not None:
                     GLib.source_remove(tid)
             self._timers.clear()
+            if self._arrow_timer is not None and ctx.find_source_by_id(self._arrow_timer) is not None:
+                GLib.source_remove(self._arrow_timer)
+            self._arrow_timer = None
             if self._word_colors_timer is not None and ctx.find_source_by_id(self._word_colors_timer) is not None:
                 GLib.source_remove(self._word_colors_timer)
             self._word_colors_timer = None
@@ -709,7 +719,121 @@ def build_classes():
         def _on_gutter_hover(self, *_args) -> bool:
             for i in range(self.doc.num_panes):
                 self.doc.textview[i].queue_draw()
+            self._sync_arrows()
             return False
+
+        # --- The arrow of the pending transfer: enlarged, in the frame's colour, the other arrows hidden ---
+
+        def _arrow_specs(self) -> List[Tuple[Gtk.Widget, int, Gtk.TextIter, str]]:
+            """(gutter, source pane, first source line, colour) of each direction the held keys or hover allow."""
+            doc = self.doc
+            views = list(doc.textview[: doc.num_panes])
+            gutters = {
+                (views.index(g.source_view), views.index(g.target_view)): g
+                for g in getattr(doc, "actiongutter", ()) or ()
+                if g.source_view in views and g.target_view in views
+            }
+            spans, _sink, colour, pair = self._keyed_hint()
+            if spans:
+                pane, mode = self._hint
+                src, dst = pair
+                if mode == "stage-word":
+                    directions = [(dst, src)] if pane == self.pane_git else [(src, dst), (dst, src)]
+                elif mode != "stage" and src == self.pane_proposal:
+                    directions = [(src, dst), (dst, src)]  # Alt works both ways there
+                else:
+                    directions = [(src, dst)]
+                return [(gutters[d], d[0], spans[d[0]][0], colour) for d in directions if d in gutters and d[0] in spans]
+            for (src, dst), gutter in gutters.items():
+                chunk = gutter.pointer_chunk
+                # Delete (X) and copy above/below have no transfer direction: Meld's own icon stays
+                if chunk is None or chunk not in gutter.chunks:
+                    continue
+                if gutter._classify_change_actions(chunk) == ActionMode.Replace:
+                    start = self._block_spans(src, dst, chunk)[src][0]
+                    return [(gutter, src, start, self._frame_colour(src, dst))]
+            return []
+
+        def _sync_arrows(self) -> None:
+            self._arrows = self._arrow_specs()
+            gutters = getattr(self.doc, "actiongutter", ()) or ()
+            for gutter in gutters:
+                if self._arrows and gutter not in self._hidden_icons:
+                    # Blank icons, not hidden buttons: the mouse can still move to another arrow
+                    blank = GdkPixbuf.Pixbuf.new(GdkPixbuf.Colorspace.RGB, True, 8, 1, 1)
+                    blank.fill(0)
+                    self._hidden_icons[gutter] = gutter.action_map
+                    gutter.action_map = {action: blank for action in gutter.action_map}
+                elif not self._arrows and gutter in self._hidden_icons:
+                    gutter.action_map = self._hidden_icons.pop(gutter)
+                gutter.queue_draw()
+            if self._arrows and self._arrow_timer is None:
+                self._arrow_tick = 0
+                self._arrow_timer = GLib.timeout_add(ARROW_FRAME_MS, self._on_arrow_tick)
+            elif not self._arrows and self._arrow_timer is not None:
+                GLib.source_remove(self._arrow_timer)
+                self._arrow_timer = None
+            grid = getattr(self.doc, "grid", None)
+            if grid is not None:
+                grid.queue_draw()
+
+        def _on_arrow_tick(self) -> bool:
+            self._arrow_tick += 1
+            if self._arrow_tick % 6 == 0:  # the text or the block under the mouse may be gone meanwhile
+                self._sync_arrows()
+            grid = getattr(self.doc, "grid", None)
+            if grid is not None:
+                grid.queue_draw()
+            return self._arrow_timer is not None
+
+        def arrow_shapes(self) -> List[Tuple[float, float, int, str]]:
+            """(tail x, centre y, +1 rightwards or -1 leftwards, colour) in grid coordinates; off-screen ones left out."""
+            grid = getattr(self.doc, "grid", None)
+            shapes = []
+            centres = []  # the gutters' centres, to find the middle of a divider used both ways
+            for gutter, _src, _start, _colour in self._arrows:
+                gx = None if grid is None else gutter.translate_coordinates(grid, 0, 0)
+                centres.append(None if gx is None else gx[0] + gutter.get_allocated_width() / 2)
+            both_ways = len(self._arrows) == 2 and None not in centres
+            for (gutter, src, start, colour), centre in zip(self._arrows, centres):
+                tv = self.doc.textview[src]
+                y, height = tv.get_line_yrange(start)
+                _x, wy = tv.buffer_to_window_coords(Gtk.TextWindowType.WIDGET, 0, y)
+                middle = wy + min(height, 2 * ARROW_HEIGHT) / 2
+                if centre is None or not 0 <= middle <= tv.get_allocated_height():
+                    continue
+                gy = tv.translate_coordinates(grid, 0, int(middle))
+                if gy is None:
+                    continue
+                direction = 1 if gutter.target_view.translate_coordinates(tv, 0, 0)[0] > 0 else -1
+                # Both ways: the two grow apart from the divider's middle, so they never cover each other
+                tail = sum(centres) / 2 if both_ways else centre - direction * ARROW_WIDTH / 2
+                shapes.append((tail, gy[1], direction, colour))
+            return shapes
+
+        def _draw_arrows(self, _grid, cr) -> None:
+            if not self._arrows:
+                return
+            # Grows from its tail towards the sink, then starts again
+            phase = (self._arrow_tick % ARROW_FRAMES) / (ARROW_FRAMES - 1)
+            scale = 1.0 + phase
+            for tail, y, direction, colour in self.arrow_shapes():
+                length, half = ARROW_WIDTH * scale, ARROW_HEIGHT * scale / 2
+                neck, tip = tail + direction * length * 0.5, tail + direction * length
+                cr.save()
+                cr.move_to(tail, y - half * 0.45)
+                for px, py in (
+                    (neck, y - half * 0.45), (neck, y - half), (tip, y),
+                    (neck, y + half), (neck, y + half * 0.45), (tail, y + half * 0.45),
+                ):
+                    cr.line_to(px, py)
+                cr.close_path()
+                cr.set_source_rgb(*_rgb(colour))
+                cr.fill_preserve()
+                cr.set_source_rgb(1.0, 1.0, 1.0)
+                cr.set_line_width(1.5)
+                cr.stroke()
+                cr.restore()
 
         def set_transfer_hint(self, mode: Optional[str]) -> None:
             """`mode`: "block" (Alt), "stage" (Ctrl+Alt), "word" (Shift+Alt), "stage-word" or None."""
@@ -722,6 +846,8 @@ def build_classes():
                 for i in range(self.doc.num_panes):
                     self.doc.textview[i].queue_draw()
             self._refresh_transfer_hint()
+            if hint is None:
+                self._sync_arrows()
 
         def _refresh_transfer_hint(self) -> None:
             if self._hint is None:
@@ -730,23 +856,31 @@ def build_classes():
             self.doc.textview[self._hint[0]].set_cursor_visible(self._hint[0] not in self.transfer_hint()[0])
             for i in range(self.doc.num_panes):
                 self.doc.textview[i].queue_draw()
+            self._sync_arrows()
 
         def transfer_hint(self) -> Tuple[Dict[int, Tuple[Gtk.TextIter, Gtk.TextIter]], Optional[int], Optional[str]]:
             """Spans per pane for the held keys, the sink pane when the keys allow only one direction, and the colour.
 
             Alt and Shift+Alt work both ways (Right and Left), so both ends are framed alike;
-            with Ctrl the direction is Working -> Git index. An empty span marks an insertion point.
+            Ctrl+Alt stages Working -> Git index; Ctrl+Shift+Alt stages or restores, and from the git pane
+            only restores. An empty span marks an insertion point.
             """
+            return self._keyed_hint()[:3]
+
+        def _keyed_hint(self):
+            """transfer_hint() plus the (left, right) pane pair it is about."""
             if self._hint is None:
-                return {}, None, None
+                return {}, None, None, None
             pane, mode = self._hint
             if pane == self.pane_git and mode != "stage-word":
-                return {}, None, None  # of these keys only Ctrl+Shift+Alt+Left transfers from the git pane
+                return {}, None, None, None  # of these keys only Ctrl+Shift+Alt+Left transfers from the git pane
             pairs = [] if mode.startswith("stage") else [(self.pane_proposal, self.pane_working)]
             if self.pane_git is not None:
                 pairs.append((self.pane_working, self.pane_git))
             for src, dst in pairs:
-                sink = dst if mode.startswith("stage") else None
+                sink = dst if mode == "stage" else None
+                if mode == "stage-word" and pane == self.pane_git:
+                    sink = src  # restoring: Git index -> Working
                 if mode.endswith("word"):
                     spans = self._word_hint_spans(pane, src, dst)
                 else:
@@ -756,8 +890,8 @@ def build_classes():
                         chunk = self._chunk_at_cursor(pane, src, dst)
                     spans = {} if chunk is None else self._block_spans(src, dst, chunk)
                 if spans:
-                    return spans, sink, self._frame_colour(src, dst)
-            return {}, None, None
+                    return spans, sink, self._frame_colour(src, dst), (src, dst)
+            return {}, None, None, None
 
         def _word_hint_spans(self, pane: int, src: int, dst: int) -> Dict[int, Tuple[Gtk.TextIter, Gtk.TextIter]]:
             if pane not in (src, dst):
