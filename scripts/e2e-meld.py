@@ -705,7 +705,31 @@ def run_tests() -> int:
                     and ctrl.hover_hint()[1] == 1,
                     f"hint: hovering an arrow frames source and sink, Middle is the sink ({framed})",
                 )
+                check(ctrl.hover_hint()[2] == duo_meld.FRAME_YELLOW, "hint: a proposal transfer is framed yellow")
                 gutter.pointer_chunk = None
+
+                # 18b5. Only the git index differs: the same Alt now frames in green; the git pane frames nothing
+                middle = duo_meld._buffer_text(tab.textbuffer[1])
+                tab.textbuffer[0].set_text(middle)
+                tab.textbuffer[2].set_text(middle.replace("OLD", "STAGED"))
+                tab.refresh_comparison()
+                pump(0.6)
+                b1h.place_cursor(b1h.get_iter_at_line_offset(1, 7))
+                key(Gdk.KEY_Alt_L, none, True)
+                check(
+                    ctrl.transfer_hint()[2] == duo_meld.FRAME_GREEN and set(ctrl.transfer_hint()[0]) == {1, 2},
+                    "hint: a transfer to the git index is framed green",
+                )
+                key(Gdk.KEY_Alt_L, alt, False)
+                tv2 = tab.textview[2]
+                tab.focus_pane = tv2
+                tv2.grab_focus()
+                tab.textbuffer[2].place_cursor(tab.textbuffer[2].get_iter_at_line_offset(1, 7))
+                key(Gdk.KEY_Alt_L, none, True)
+                check(not ctrl.transfer_hint()[0], "hint: Alt in the git pane transfers nothing, so frames nothing")
+                key(Gdk.KEY_Alt_L, alt, False)
+                tab.focus_pane = tv1
+                tv1.grab_focus()
 
                 # 18c. Permanent word colours (pale yellow Proposal <-> Working)
                 tab.textbuffer[0].set_text("alpha beta gamma\n")

@@ -54,6 +54,8 @@ ACTIONGUTTER_WIDTH = 13  # Meld default is 20 px; 12 px arrow icons need 13 px (
 LINENUM_XPAD = 1         # Meld default is 3 px on each side of the line numbers
 WORD_YELLOW = "#fef08a"  # word differs Proposal <-> Working
 WORD_GREEN = "#bbf7d0"   # word differs Working <-> git index
+FRAME_YELLOW = "#ca8a04"  # transfer frame between Proposal and Working (accept or reject)
+FRAME_GREEN = "#16a34a"   # transfer frame between Working and git index (stage or restore)
 
 
 def _rgb(hex_colour: str) -> Tuple[float, float, float]:
@@ -672,8 +674,8 @@ def build_classes():
                     end.forward_to_line_end()
             return start, end
 
-        def hover_hint(self) -> Tuple[Dict[int, Tuple[Gtk.TextIter, Gtk.TextIter]], Optional[int]]:
-            """Spans per pane for the arrow under the mouse, and the pane it copies onto (the sink)."""
+        def hover_hint(self) -> Tuple[Dict[int, Tuple[Gtk.TextIter, Gtk.TextIter]], Optional[int], Optional[str]]:
+            """Spans per pane for the arrow under the mouse, the pane it copies onto (the sink), and the colour."""
             views = list(self.doc.textview[: self.doc.num_panes])
             for gutter in getattr(self.doc, "actiongutter", ()) or ():
                 chunk = gutter.pointer_chunk
@@ -681,10 +683,14 @@ def build_classes():
                     continue
                 src, dst = views.index(gutter.source_view), views.index(gutter.target_view)
                 spans = self._block_spans(src, dst, chunk)
+                colour = self._frame_colour(src, dst)
                 if gutter._classify_change_actions(chunk) == ActionMode.Delete:
-                    return {src: spans[src]}, None
-                return spans, dst
-            return {}, None
+                    return {src: spans[src]}, None, colour
+                return spans, dst, colour
+            return {}, None, None
+
+        def _frame_colour(self, src: int, dst: int) -> str:
+            return FRAME_GREEN if self.pane_git in (src, dst) else FRAME_YELLOW
 
         def _block_spans(self, src: int, dst: int, chunk) -> Dict[int, Tuple[Gtk.TextIter, Gtk.TextIter]]:
             return {
@@ -717,15 +723,17 @@ def build_classes():
             for i in range(self.doc.num_panes):
                 self.doc.textview[i].queue_draw()
 
-        def transfer_hint(self) -> Tuple[Dict[int, Tuple[Gtk.TextIter, Gtk.TextIter]], Optional[int]]:
-            """Spans per pane for the held keys, and the sink pane when the keys allow only one direction.
+        def transfer_hint(self) -> Tuple[Dict[int, Tuple[Gtk.TextIter, Gtk.TextIter]], Optional[int], Optional[str]]:
+            """Spans per pane for the held keys, the sink pane when the keys allow only one direction, and the colour.
 
             Alt and Shift+Alt work both ways (Right and Left), so both ends are framed alike;
             with Ctrl the direction is Working -> Git index. An empty span marks an insertion point.
             """
             if self._hint is None:
-                return {}, None
+                return {}, None, None
             pane, mode = self._hint
+            if pane == self.pane_git and mode != "stage-word":
+                return {}, None, None  # of these keys only Ctrl+Shift+Alt+Left transfers from the git pane
             pairs = [] if mode.startswith("stage") else [(self.pane_proposal, self.pane_working)]
             if self.pane_git is not None:
                 pairs.append((self.pane_working, self.pane_git))
@@ -733,8 +741,6 @@ def build_classes():
                 sink = dst if mode.startswith("stage") else None
                 if mode.endswith("word"):
                     spans = self._word_hint_spans(pane, src, dst)
-                elif pane == self.pane_git and src != self.pane_working:
-                    continue
                 else:
                     if self.doc.textbuffer[pane].get_has_selection():
                         chunk = self._selection_block(pane, src, dst)
@@ -742,8 +748,8 @@ def build_classes():
                         chunk = self._chunk_at_cursor(pane, src, dst)
                     spans = {} if chunk is None else self._block_spans(src, dst, chunk)
                 if spans:
-                    return spans, sink
-            return {}, None
+                    return spans, sink, self._frame_colour(src, dst)
+            return {}, None, None
 
         def _word_hint_spans(self, pane: int, src: int, dst: int) -> Dict[int, Tuple[Gtk.TextIter, Gtk.TextIter]]:
             if pane not in (src, dst):
@@ -768,7 +774,7 @@ def build_classes():
                 other: (self._iter_at(o_buf, o_start), self._iter_at(o_buf, o_end)),
             }
 
-        def _draw_frame(self, tv, cr, span: Tuple[Gtk.TextIter, Gtk.TextIter], sink: bool) -> None:
+        def _draw_frame(self, tv, cr, span: Tuple[Gtk.TextIter, Gtk.TextIter], sink: bool, colour: str) -> None:
             """Solid frame: source (or either end); dashed: the sink of a one-way transfer."""
             rects = self._span_rects(tv, *span)
             if not rects:
@@ -778,7 +784,7 @@ def build_classes():
             x1 = max(x + w for x, _y, w, _h in rects)
             y1 = max(y + h for _x, y, _w, h in rects)
             cr.save()
-            cr.set_source_rgb(*_rgb("#2563eb"))
+            cr.set_source_rgb(*_rgb(colour))
             cr.set_line_width(2.0)
             if sink:
                 cr.set_dash([6.0, 4.0])
@@ -835,9 +841,9 @@ def build_classes():
         def _draw_overlays(self, tv, cr, pane: int) -> bool:
             if pane == self.pane_working:
                 self._draw_both_halves(tv, cr)
-            for spans, sink in (self.transfer_hint(), self.hover_hint()):
+            for spans, sink, colour in (self.transfer_hint(), self.hover_hint()):
                 if pane in spans:
-                    self._draw_frame(tv, cr, spans[pane], pane == sink)
+                    self._draw_frame(tv, cr, spans[pane], pane == sink, colour)
             return False
 
         def _span_rects(self, tv, s: Gtk.TextIter, e: Gtk.TextIter) -> List[Tuple[int, int, int, int]]:
