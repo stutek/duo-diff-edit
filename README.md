@@ -13,7 +13,7 @@ Duo Diff Edit wraps the system-installed [Meld](https://meld.app/) (Python 3, GT
 
 ![Duo Diff Edit 3-pane Meld diff and synced Markdown Preview](docs/duo-diff-edit-showcase.png)
 
-*3-pane diff (Left: Agent proposal, Middle: your Working file, Right: Git staged index) with stacked sticky Markdown headings, yellow/green/half-split word diffs, active-change border (`10`), and the synced in-process WebKit2 Preview window with `Ctrl+F` search.*
+*3-pane diff (Left: Agent proposal, Middle: your Working file, Right: Git staged index) with stacked sticky Markdown headings, yellow/green/half-split word diffs, and the synced in-process WebKit2 Preview window with `Ctrl+F` search.*
 
 ## 3-Pane Layout
 
@@ -52,6 +52,8 @@ Files outside a git repository open cleanly in 2-pane mode (`Proposal | Working`
 | Jump to owning agent session                  | `↗ <label>` in header        | `Ctrl+Shift+A`                                          |
 
 With text selected, `Alt+→`, `Alt+←` and `Ctrl+Alt+→` copy the selected lines (always whole lines) as one block instead of the block at the cursor. Inside a changed block, lines pair up by their position in it; a selection that reaches the end of a block takes the rest of the other side.
+
+While `Alt` (blocks) or `Shift+Alt` (words) is held, a frame replaces the cursor around what the arrow keys would move, at both ends; releasing brings the cursor back. With `Ctrl` added, and with the mouse over a gutter arrow, only one direction is possible: the source frame is solid and the sink dashed. A cursor alone frames nothing.
 
 - **Table-padding preservation & clean wrapping:** copying a word or selection inside a space-padded Markdown table cell rebalances trailing spaces before `|` atomically in the same Undo step, avoiding phantom whitespace conflicts. Excess table-alignment spaces before `|` are also visually collapsed (`size=1` Pango tag, `invisible=False`) so long padded table rows wrap naturally without orphan words while every space byte stays intact on disk, in diffs, and in git.
 - **Unsaved Working-pane crash recovery:** unsaved Working edits are persisted atomically to a private mode-`0600` recovery file under `~/.local/state/duo-diff-edit-recovery/` (flushed on `SIGTERM`/`SIGINT`; it survives a reboot), restored into an unsaved buffer on reopen when strictly newer than disk, and removed automatically on manual `Ctrl+S`. If the file changed on disk in the meantime, the copy is not restored but kept there as `<name>.superseded`.

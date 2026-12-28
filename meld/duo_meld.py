@@ -265,6 +265,7 @@ def build_classes():
     bootstrap_meld()
 
     from meld.actiongutter import ActionIcons
+    from meld.const import ActionMode
     from meld.filediff import FileDiff
     from meld.matchers.diffutil import consume_blank_lines, reverse_chunk
     from meld.matchers.myers import DiffChunk
@@ -314,6 +315,7 @@ def build_classes():
             self._preview_change_timer: Optional[int] = None
             self._recovery_timer: Optional[int] = None
             self._recovery_checked = False
+            self._hint: Optional[Tuple[int, str]] = None
             self.recovered_on_load = False
             self.pane_proposal = 0
             self.pane_working = 1
@@ -339,7 +341,6 @@ def build_classes():
             self._word_colors_timer: Optional[int] = None
             self._transfer_depth = 0
             self._last_step: Optional[Tuple[Tuple[int, int], int]] = None
-            self._cursor_active: Dict[int, List[Tuple[Tuple[int, int], Tuple[int, int]]]] = {}
             self._table_tags: List[Gtk.TextTag] = []
             self._table_timers: Dict[int, int] = {}
             self._is_markdown = self.user_file.lower().endswith((".md", ".markdown"))
@@ -423,13 +424,12 @@ def build_classes():
                 tv.connect("key-press-event", self._on_duo_key_press, i)
                 buf.connect("changed", self._schedule_word_colors)
                 buf.connect("mark-set", self._on_mark_set)
-                tv.connect_after("draw", self._draw_active_border, i)
+                tv.connect_after("draw", self._draw_overlays, i)
                 if self._is_markdown:
                     tv.connect_after("draw", self._draw_sticky_headings, i)
                     tv.connect("button-press-event", self._on_sticky_button_press, i)
                     tv.connect("motion-notify-event", self._on_sticky_motion, i)
                     tv.connect("leave-notify-event", self._on_sticky_leave, i)
-                tv.connect_after("focus-in-event", lambda *_a: self._update_cursor_active())
                 if i in (self.pane_proposal, self.pane_git):
                     tv.connect("paste-clipboard", self._on_guarded_clipboard, i)
                     tv.connect("cut-clipboard", self._on_guarded_clipboard, i)
@@ -458,6 +458,9 @@ def build_classes():
                 lm_widget.set_size_request(LINKMAP_WIDTH, -1)
             for gutter in getattr(doc, "actiongutter", ()):
                 gutter.set_size_request(ACTIONGUTTER_WIDTH, -1)
+                # After Meld's own handlers, which set gutter.pointer_chunk to the hovered arrow's block
+                for signal_name in ("motion-notify-event", "enter-notify-event", "leave-notify-event"):
+                    gutter.connect_after(signal_name, self._on_gutter_hover)
             for idx in range(doc.num_panes):
                 line_renderer = getattr(doc.textview[idx], "line_renderer", None)
                 if line_renderer is not None:
@@ -567,7 +570,7 @@ def build_classes():
                 ):
                     gutter.chunks = list(self._left_chunks)
 
-        # --- Permanent word colours and the active-change border ---------------
+        # --- Permanent word colours ---------------------------------------------
 
         def _on_diffs_changed(self, *_args) -> None:
             def redraw() -> bool:
@@ -626,7 +629,7 @@ def build_classes():
                         self._both_spans.append((s0, s1))
                         self._apply_span_tag(self.pane_working, self._both_tags, (s0, s1))
             self._sync_both_stage_tag()
-            self._update_cursor_active()
+            self._refresh_transfer_hint()
             for i in range(doc.num_panes):
                 doc.textview[i].queue_draw()
             return False
@@ -639,28 +642,7 @@ def build_classes():
 
         def _on_mark_set(self, buf, _it, mark) -> None:
             if mark is buf.get_insert():
-                self._update_cursor_active()
-
-        def _update_cursor_active(self) -> None:
-            """The change at the cursor of the focused pane: what the next Shift+Alt+Right would take."""
-            doc = self.doc
-            pane = next((i for i in range(doc.num_panes) if doc.focus_pane is doc.textview[i]), self.pane_working)
-            cur = self._cursor_pos(pane)
-            active: Dict[int, List[Tuple[Tuple[int, int], Tuple[int, int]]]] = {}
-            if pane in (self.pane_proposal, self.pane_working):
-                side = "a" if pane == self.pane_proposal else "b"
-                hit = next((ch for ch in self._word_cache if ch[side][0] <= cur <= ch[side][1]), None)
-                if hit is not None:
-                    active = {self.pane_proposal: [hit["a"]], self.pane_working: [hit["b"]]}
-            if not active and self.pane_git is not None and pane in (self.pane_working, self.pane_git):
-                side = "a" if pane == self.pane_working else "b"
-                hit = next((ch for ch in self._stage_cache if ch[side][0] <= cur <= ch[side][1]), None)
-                if hit is not None:
-                    active = {self.pane_working: [hit["a"]], self.pane_git: [hit["b"]]}
-            if active != self._cursor_active:
-                self._cursor_active = active
-                for i in range(doc.num_panes):
-                    doc.textview[i].queue_draw()
+                self._refresh_transfer_hint()
 
         def _tag_ranges(self, buf, tag) -> List[Tuple[Gtk.TextIter, Gtk.TextIter]]:
             ranges = []
@@ -675,15 +657,133 @@ def build_classes():
                 if not it.forward_to_tag_toggle(tag):
                     return ranges
 
-        def active_border_spans(self, pane: int) -> List[Tuple[Gtk.TextIter, Gtk.TextIter]]:
-            """Spans framed as the active change: the stepped/accepted marks, else the change at the cursor."""
+        # --- Transfer hint: frames around what would be transferred ---------------
+        # Only two things draw them: held Alt keys (instead of the cursor) and the mouse over a gutter arrow.
+
+        def _lines_span(self, pane: int, first: int, last: int) -> Tuple[Gtk.TextIter, Gtk.TextIter]:
+            """Lines [first, last) of a pane; an empty span marks an insertion point."""
             buf = self.doc.textbuffer[pane]
-            spans = self._tag_ranges(buf, self._mirror_tags[pane]) + self._tag_ranges(buf, self._stage_tags[pane])
-            if not spans and pane == self._focus_pane_index() and buf.get_has_selection():
-                spans = [tuple(buf.get_selection_bounds())]
-            if spans:
-                return spans
-            return [(self._iter_at(buf, s), self._iter_at(buf, e)) for s, e in self._cursor_active.get(pane, [])]
+            start = buf.get_iter_at_line(min(first, buf.get_line_count() - 1))
+            end = start.copy()
+            if last > first:
+                end = buf.get_iter_at_line(last - 1)
+                if not end.ends_line():
+                    end.forward_to_line_end()
+            return start, end
+
+        def hover_hint(self) -> Tuple[Dict[int, Tuple[Gtk.TextIter, Gtk.TextIter]], Optional[int]]:
+            """Spans per pane for the arrow under the mouse, and the pane it copies onto (the sink)."""
+            views = list(self.doc.textview[: self.doc.num_panes])
+            for gutter in getattr(self.doc, "actiongutter", ()) or ():
+                chunk = gutter.pointer_chunk
+                if chunk is None or chunk not in gutter.chunks:
+                    continue
+                src, dst = views.index(gutter.source_view), views.index(gutter.target_view)
+                spans = self._block_spans(src, dst, chunk)
+                if gutter._classify_change_actions(chunk) == ActionMode.Delete:
+                    return {src: spans[src]}, None
+                return spans, dst
+            return {}, None
+
+        def _block_spans(self, src: int, dst: int, chunk) -> Dict[int, Tuple[Gtk.TextIter, Gtk.TextIter]]:
+            return {
+                src: self._lines_span(src, chunk.start_a, chunk.end_a),
+                dst: self._lines_span(dst, chunk.start_b, chunk.end_b),
+            }
+
+        def _on_gutter_hover(self, *_args) -> bool:
+            for i in range(self.doc.num_panes):
+                self.doc.textview[i].queue_draw()
+            return False
+
+        def set_transfer_hint(self, mode: Optional[str]) -> None:
+            """`mode`: "block" (Alt), "stage" (Ctrl+Alt), "word" (Shift+Alt), "stage-word" or None."""
+            pane = self._focus_pane_index() if mode else None
+            hint = None if pane is None else (pane, mode)
+            old, self._hint = self._hint, hint
+            if old is not None and (hint is None or hint[0] != old[0]):
+                self.doc.textview[old[0]].set_cursor_visible(True)
+            if old is not None or hint is not None:
+                for i in range(self.doc.num_panes):
+                    self.doc.textview[i].queue_draw()
+            self._refresh_transfer_hint()
+
+        def _refresh_transfer_hint(self) -> None:
+            if self._hint is None:
+                return
+            # Nothing to transfer here: keep the cursor, so no frame means the key will do nothing.
+            self.doc.textview[self._hint[0]].set_cursor_visible(self._hint[0] not in self.transfer_hint()[0])
+            for i in range(self.doc.num_panes):
+                self.doc.textview[i].queue_draw()
+
+        def transfer_hint(self) -> Tuple[Dict[int, Tuple[Gtk.TextIter, Gtk.TextIter]], Optional[int]]:
+            """Spans per pane for the held keys, and the sink pane when the keys allow only one direction.
+
+            Alt and Shift+Alt work both ways (Right and Left), so both ends are framed alike;
+            with Ctrl the direction is Working -> Git index. An empty span marks an insertion point.
+            """
+            if self._hint is None:
+                return {}, None
+            pane, mode = self._hint
+            pairs = [] if mode.startswith("stage") else [(self.pane_proposal, self.pane_working)]
+            if self.pane_git is not None:
+                pairs.append((self.pane_working, self.pane_git))
+            for src, dst in pairs:
+                sink = dst if mode.startswith("stage") else None
+                if mode.endswith("word"):
+                    spans = self._word_hint_spans(pane, src, dst)
+                elif pane == self.pane_git and src != self.pane_working:
+                    continue
+                else:
+                    if self.doc.textbuffer[pane].get_has_selection():
+                        chunk = self._selection_block(pane, src, dst)
+                    else:
+                        chunk = self._chunk_at_cursor(pane, src, dst)
+                    spans = {} if chunk is None else self._block_spans(src, dst, chunk)
+                if spans:
+                    return spans, sink
+            return {}, None
+
+        def _word_hint_spans(self, pane: int, src: int, dst: int) -> Dict[int, Tuple[Gtk.TextIter, Gtk.TextIter]]:
+            if pane not in (src, dst):
+                return {}
+            changes = self._word_changes() if src == self.pane_proposal else self._stage_word_changes()
+            side, other_side, other = ("a", "b", dst) if pane == src else ("b", "a", src)
+            buf = self.doc.textbuffer[pane]
+            start, end = self._selection_range(pane)
+            if start == end:
+                hits = [ch for ch in changes if ch[side][0] <= start <= ch[side][1]][:1]
+            else:
+                hits = [ch for ch in changes if ch[side][0] < end and ch[side][1] > start]
+            if not hits:
+                return {}
+            if start == end:
+                start, end = hits[0][side]
+            o_buf = self.doc.textbuffer[other]
+            o_start = min(ch[other_side][0] for ch in hits)
+            o_end = max(ch[other_side][1] for ch in hits)
+            return {
+                pane: (self._iter_at(buf, start), self._iter_at(buf, end)),
+                other: (self._iter_at(o_buf, o_start), self._iter_at(o_buf, o_end)),
+            }
+
+        def _draw_frame(self, tv, cr, span: Tuple[Gtk.TextIter, Gtk.TextIter], sink: bool) -> None:
+            """Solid frame: source (or either end); dashed: the sink of a one-way transfer."""
+            rects = self._span_rects(tv, *span)
+            if not rects:
+                return
+            x0 = min(x for x, _y, _w, _h in rects)
+            y0 = min(y for _x, y, _w, _h in rects)
+            x1 = max(x + w for x, _y, w, _h in rects)
+            y1 = max(y + h for _x, y, _w, h in rects)
+            cr.save()
+            cr.set_source_rgb(*_rgb("#2563eb"))
+            cr.set_line_width(2.0)
+            if sink:
+                cr.set_dash([6.0, 4.0])
+            cr.rectangle(x0 - 1, y0 + 1, x1 - x0 + 2, max(1, y1 - y0 - 2))
+            cr.stroke()
+            cr.restore()
 
         def _focus_pane_index(self) -> Optional[int]:
             doc = self.doc
@@ -731,24 +831,12 @@ def build_classes():
                     cr.fill()
             cr.restore()
 
-        def _draw_active_border(self, tv, cr, pane: int) -> bool:
+        def _draw_overlays(self, tv, cr, pane: int) -> bool:
             if pane == self.pane_working:
                 self._draw_both_halves(tv, cr)
-            spans = self.active_border_spans(pane)
-            if not spans:
-                return False
-            rects = []
-            for s, e in spans:
-                rects.extend(self._span_rects(tv, s, e))
-            if not rects:
-                return False
-            cr.save()
-            cr.set_source_rgba(0.12, 0.16, 0.24, 0.78)
-            cr.set_line_width(1.0)
-            for x, y, w, h in rects:
-                cr.rectangle(x - 0.5, y + 0.5, w + 1.0, max(1.0, h - 1.0))
-            cr.stroke()
-            cr.restore()
+            for spans, sink in (self.transfer_hint(), self.hover_hint()):
+                if pane in spans:
+                    self._draw_frame(tv, cr, spans[pane], pane == sink)
             return False
 
         def _span_rects(self, tv, s: Gtk.TextIter, e: Gtk.TextIter) -> List[Tuple[int, int, int, int]]:
@@ -2106,6 +2194,8 @@ def build_classes():
                 self.preview_button.show()
             window.notebook.connect("switch-page", self._on_switch_page)
             window.connect("key-press-event", self._on_window_key_press)
+            window.connect("key-press-event", self._on_modifier_key, True)
+            window.connect("key-release-event", self._on_modifier_key, False)
             window.connect("focus-out-event", self._on_window_focus_out)
             window.connect("destroy", self._on_main_destroy)
             window.duo = self
@@ -2115,6 +2205,34 @@ def build_classes():
             for ctrl in self.duo_tabs.values():
                 if hasattr(ctrl.doc, "keymask"):
                     ctrl.doc.keymask = 0
+                ctrl.set_transfer_hint(None)  # the release of Alt (Alt+Tab) goes to another window
+            return False
+
+        def _on_modifier_key(self, _widget, event, pressed: bool) -> bool:
+            # event.state is the state before this key, so the key itself is added or removed by hand.
+            # (With Shift held, the Alt key reports Meta.)
+            keys = {
+                Gdk.KEY_Alt_L: "alt", Gdk.KEY_Alt_R: "alt", Gdk.KEY_Meta_L: "alt", Gdk.KEY_Meta_R: "alt",
+                Gdk.KEY_Shift_L: "shift", Gdk.KEY_Shift_R: "shift",
+                Gdk.KEY_Control_L: "ctrl", Gdk.KEY_Control_R: "ctrl",
+            }
+            key = keys.get(event.keyval)
+            ctrl = self._active_duo_tab()
+            if key is None or ctrl is None:
+                return False
+            held = {
+                "alt": bool(event.state & Gdk.ModifierType.MOD1_MASK),
+                "shift": bool(event.state & Gdk.ModifierType.SHIFT_MASK),
+                "ctrl": bool(event.state & Gdk.ModifierType.CONTROL_MASK),
+            }
+            held[key] = pressed
+            if not held["alt"]:
+                mode = None
+            elif held["shift"]:
+                mode = "stage-word" if held["ctrl"] else "word"
+            else:
+                mode = "stage" if held["ctrl"] else "block"
+            ctrl.set_transfer_hint(mode)
             return False
 
         def _on_main_destroy(self, *_args) -> None:

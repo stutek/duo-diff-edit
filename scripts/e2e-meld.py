@@ -632,7 +632,82 @@ def run_tests() -> int:
                     got = duo_meld._buffer_text(tab.textbuffer[target])
                     check(done and got.rstrip("\n") == expected, f"selection ({name}): copied as one block ({got!r})")
 
-                # 18c. Permanent word colours (pale yellow Proposal <-> Working) and the active-change border
+                # 18b3. Held Alt / Shift+Alt: a frame around what the arrows would move replaces the cursor
+                tab.textbuffer[0].set_text("same\nalpha NEW gamma\nsecond NEW line\nsame")
+                tab.textbuffer[1].set_text("same\nalpha OLD gamma\nsecond OLD line\nsame")
+                tab.textbuffer[2].set_text("same\nalpha OLD gamma\nsecond OLD line\nsame")
+                ctrl._persist_git_index()
+                tab.refresh_comparison()
+                pump(0.6)
+                tv1, b1h = tab.textview[1], tab.textbuffer[1]
+                tab.focus_pane = tv1
+                tv1.grab_focus()
+
+                def key(keyval, state, pressed):
+                    ev = Gdk.Event.new(Gdk.EventType.KEY_PRESS if pressed else Gdk.EventType.KEY_RELEASE)
+                    ev.key.keyval, ev.key.state = keyval, state
+                    wctrl._on_modifier_key(None, ev.key, pressed)
+                    pump(0.1)
+
+                def hint_text(pane=1):
+                    span = ctrl.transfer_hint()[0].get(pane)
+                    return None if span is None else tab.textbuffer[pane].get_text(span[0], span[1], True)
+
+                alt, shift = Gdk.ModifierType.MOD1_MASK, Gdk.ModifierType.SHIFT_MASK
+                none = Gdk.ModifierType(0)
+                b1h.place_cursor(b1h.get_iter_at_line_offset(1, 7))
+                key(Gdk.KEY_Alt_L, none, True)
+                check(
+                    hint_text() == "alpha OLD gamma\nsecond OLD line" and not tv1.get_cursor_visible(),
+                    f"hint: Alt frames the changed block instead of the cursor ({hint_text()!r})",
+                )
+                check(
+                    hint_text(0) == "alpha NEW gamma\nsecond NEW line" and ctrl.transfer_hint()[1] is None,
+                    f"hint: Alt frames the other end too, either way ({hint_text(0)!r})",
+                )
+                key(Gdk.KEY_Shift_L, alt, True)
+                check(
+                    (hint_text(), hint_text(0)) == ("OLD", "NEW"),
+                    f"hint: Shift+Alt frames the changed word at both ends ({hint_text()!r}, {hint_text(0)!r})",
+                )
+                key(Gdk.KEY_Shift_L, alt | shift, False)
+                key(Gdk.KEY_Alt_L, alt, False)
+                check(
+                    not ctrl.transfer_hint()[0] and tv1.get_cursor_visible()
+                    and ctrl._cursor_pos(1) == (1, 7),
+                    "hint: releasing the keys brings the cursor back where it was",
+                )
+                b1h.place_cursor(b1h.get_iter_at_line(0))
+                key(Gdk.KEY_Alt_L, none, True)
+                check(hint_text() is None and tv1.get_cursor_visible(), "hint: nothing to transfer, the cursor stays")
+                key(Gdk.KEY_Alt_L, alt, False)
+
+                # 18b4. The mouse over a gutter arrow frames the block on both sides of it
+                b1h.place_cursor(b1h.get_iter_at_line(0))
+                gutter = next(
+                    g for g in tab.actiongutter
+                    if g.source_view is tab.textview[0] and g.target_view is tab.textview[1]
+                )
+                gutter.queue_draw()
+                pump(0.4)
+                x0, y0, x1, y1, _chunk = gutter.buttons[0]
+                motion = Gdk.Event.new(Gdk.EventType.MOTION_NOTIFY)
+                motion.motion.x, motion.motion.y = (x0 + x1) / 2, (y0 + y1) / 2
+                motion.motion.window = gutter.get_window()
+                check(not ctrl.hover_hint()[0], "hint: no frame before the mouse is on an arrow")
+                gutter.emit("motion-notify-event", motion)
+                pump(0.3)
+                framed = {
+                    pane: tab.textbuffer[pane].get_text(s, e, True) for pane, (s, e) in ctrl.hover_hint()[0].items()
+                }
+                check(
+                    framed == {0: "alpha NEW gamma\nsecond NEW line", 1: "alpha OLD gamma\nsecond OLD line"}
+                    and ctrl.hover_hint()[1] == 1,
+                    f"hint: hovering an arrow frames source and sink, Middle is the sink ({framed})",
+                )
+                gutter.pointer_chunk = None
+
+                # 18c. Permanent word colours (pale yellow Proposal <-> Working)
                 tab.textbuffer[0].set_text("alpha beta gamma\n")
                 tab.textbuffer[1].set_text("alpha BETA gamma\n")
                 tab.refresh_comparison()
@@ -650,9 +725,10 @@ def run_tests() -> int:
                 pump(0.1)
                 b1.place_cursor(b1.get_iter_at_line_offset(0, 8))
                 pump(0.1)
-                spans = [(s.get_offset(), e.get_offset()) for s, e in ctrl.active_border_spans(1)]
-                left_spans = [(s.get_offset(), e.get_offset()) for s, e in ctrl.active_border_spans(0)]
-                check(spans == [(6, 10)] and left_spans == [(6, 10)], f"word colours: change at cursor framed on both sides ({spans}, {left_spans})")
+                check(
+                    not ctrl.transfer_hint()[0] and not ctrl.hover_hint()[0],
+                    "word colours: a plain cursor on a change draws no frame",
+                )
 
                 # 18d. After a transfer the colours are recomputed at once (same main-loop turn, no stale flash)
                 tab.textbuffer[2].set_text("alpha BETA gamma\n")
