@@ -409,7 +409,6 @@ def build_classes():
                     "duo-word-mirror",
                     background="#fde047",
                     foreground="#111827",
-                    underline=Pango.Underline.SINGLE,
                 )
                 self._mirror_tags.append(tag)
                 stag = buf.create_tag(
@@ -417,18 +416,16 @@ def build_classes():
                     background="#4ade80",
                     foreground="#052e16",
                     weight=Pango.Weight.BOLD,
-                    underline=Pango.Underline.DOUBLE,
                 )
                 self._stage_tags.append(stag)
-                # Active duo-stage-ready overlapping a Proposal diff: white background with bold + double
-                # underline so _draw_both_halves paints crisp active yellow (top) + active green (bottom).
+                # Active duo-stage-ready overlapping a Proposal diff: white background with bold
+                # so _draw_both_halves paints crisp active yellow (top) + active green (bottom).
                 self._both_stage_tags.append(
                     buf.create_tag(
                         "duo-word-both-stage",
                         background="#ffffff",
                         foreground="#052e16",
                         weight=Pango.Weight.BOLD,
-                        underline=Pango.Underline.DOUBLE,
                     )
                 )
                 # Markdown table rows never soft-wrap (the pane scrolls sideways instead), so a table
@@ -898,7 +895,12 @@ def build_classes():
                 sink = dst if mode == "stage" else None
                 if mode == "stage-word" and pane == self.pane_git:
                     sink = src  # restoring: Git index -> Working
-                if mode.endswith("word"):
+                pending = None
+                if mode == "stage-word" and pane != self.pane_git:
+                    pending = self._pending_stage_target(pane)
+                if pending is not None:
+                    spans = self._pending_hint_spans(*pending)
+                elif mode.endswith("word"):
                     spans = self._word_hint_spans(pane, src, dst)
                 else:
                     if self.doc.textbuffer[pane].get_has_selection():
@@ -909,6 +911,23 @@ def build_classes():
                 if spans:
                     return spans, sink, self._frame_colour(src, dst), (src, dst)
             return {}, None, None, None
+
+        def _pending_hint_spans(self, ws, we) -> Dict[int, Tuple[Gtk.TextIter, Gtk.TextIter]]:
+            """Frames for the pending stage: the accepted fragment and the Git index text it replaces."""
+            hits = [
+                ch for ch in self._stage_word_changes()
+                if (ch["a"][0] < we and ch["a"][1] > ws) or (ch["a"][0] == ch["a"][1] and ws <= ch["a"][0] <= we)
+            ]
+            if not hits:
+                return {}
+            wbuf, gbuf = self.doc.textbuffer[self.pane_working], self.doc.textbuffer[self.pane_git]
+            return {
+                self.pane_working: (self._iter_at(wbuf, ws), self._iter_at(wbuf, we)),
+                self.pane_git: (
+                    self._iter_at(gbuf, min(ch["b"][0] for ch in hits)),
+                    self._iter_at(gbuf, max(ch["b"][1] for ch in hits)),
+                ),
+            }
 
         def _word_hint_spans(self, pane: int, src: int, dst: int) -> Dict[int, Tuple[Gtk.TextIter, Gtk.TextIter]]:
             if pane not in (src, dst):
@@ -956,7 +975,7 @@ def build_classes():
             return next((i for i in range(doc.num_panes) if doc.focus_pane is doc.textview[i]), None)
 
         def _sync_both_stage_tag(self) -> None:
-            """Keep white-backed bold+underline tag on Working spans that have both duo-stage-ready and a Proposal diff."""
+            """Keep white-backed bold tag on Working spans that have both duo-stage-ready and a Proposal diff."""
             pane = self.pane_working
             buf = self.doc.textbuffer[pane]
             s_all, e_all = buf.get_bounds()
@@ -2139,6 +2158,21 @@ def build_classes():
             }
             return chosen
 
+        def _pending_stage_target(self, active_pane: int) -> Optional[Tuple[Tuple[int, int], Tuple[int, int]]]:
+            """The just-accepted (green) fragment, if Ctrl+Shift+Alt+Right from this pane would stage it."""
+            if self._pending_stage is None:
+                return None
+            ws, we = self._pending_stage
+            if active_pane == self.pane_proposal:
+                return ws, we
+            # A fresh explicit selection in Working/Git wins over the pending fragment. The auto-advance after
+            # an accept selects the next yellow word in Middle; while the cursor is still where it left it,
+            # that selection is not the user's and must not override.
+            qs, qe = self._selection_range(active_pane)
+            if qs == qe or (qs, qe) == (ws, we) or self._pending_stage_cursor == (active_pane, qs):
+                return ws, we
+            return None
+
         @_recolor_after
         def stage_word(
             self,
@@ -2156,20 +2190,8 @@ def build_classes():
             if active_pane is None:
                 active_pane = self.pane_working
 
-            # If Ctrl+Shift+Alt+Right is pressed right after Shift+Alt+Right accepted a fragment
-            # (with no new manual selection overriding it), stage that green-highlighted fragment!
-            if explicit_working_span is None and self._pending_stage is not None:
-                ws, we = self._pending_stage
-                # If the user made a fresh explicit selection in Working/Git, prefer that; else stage pending
-                if active_pane == self.pane_proposal:
-                    explicit_working_span = (ws, we)
-                else:
-                    qs, qe = self._selection_range(active_pane)
-                    # The auto-advance after an accept selects the next yellow word in Middle; while the cursor
-                    # is still where it left it, that selection is not the user's and must not override.
-                    untouched_auto_step = self._pending_stage_cursor == (active_pane, qs)
-                    if qs == qe or (qs, qe) == (ws, we) or untouched_auto_step:
-                        explicit_working_span = (ws, we)
+            if explicit_working_span is None:
+                explicit_working_span = self._pending_stage_target(active_pane)
 
             sbuf = self.doc.textbuffer[self.pane_working]
             dbuf = self.doc.textbuffer[self.pane_git]

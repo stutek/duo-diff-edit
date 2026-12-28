@@ -550,6 +550,20 @@ def run_tests() -> int:
                 )
                 check(tab.textbuffer[1].get_modified(), "unsaved-guard: Working buffer marked modified after word accept")
                 check(ctrl._pending_stage is not None, "word-stage: just-accepted fragment highlighted green ready for Ctrl+Shift+Alt+Right")
+                pend = tuple(ctrl._iter_at(tab.textbuffer[1], p) for p in ctrl._pending_stage)
+                pending_text = tab.textbuffer[1].get_text(*pend, True)
+                for focus in (0, 1):
+                    tab.focus_pane = tab.textview[focus]
+                    ctrl.set_transfer_hint("stage-word")
+                    span = ctrl.transfer_hint()[0].get(1)
+                    framed = None if span is None else tab.textbuffer[1].get_text(span[0], span[1], True)
+                    check(
+                        framed == pending_text,
+                        f"word-stage: from pane {focus} the frame shows what the key would stage ({framed!r})",
+                    )
+                    ctrl.set_transfer_hint(None)
+                tags = [t for t in pend[0].get_tags() if t.props.underline_set]
+                check(not tags, "word-stage: the ready fragment is not underlined, the frame marks the target")
                 idx_before_stage, _ = protocol.git_index_text(str(repo), "report.md")
                 check(idx_before_stage == pad_mid, "word-stage: git index unchanged until Ctrl+Shift+Alt+Right")
                 # Step 2: Ctrl+Shift+Alt+Right stages that exact green fragment Middle -> Right into git index
