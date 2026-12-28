@@ -561,13 +561,30 @@ def build_classes():
         # --- Left pane 2-way Proposal <-> Working colouring ---------------------
 
         def _proposal_chunks(self) -> List[Any]:
-            """2-way Proposal -> Working chunks for the Left pane (ignoring 3-way Git conflicts)."""
+            """2-way Proposal -> Working chunks for the Left pane, red where Middle shows a 3-way conflict.
+
+            Only the lines that differ between the two are chunks, so a conflict never paints equal lines.
+            """
             ld = self.doc.linediffer
             raw = ld.diffs[0] if ld.diffs else ()
             if ld.ignore_blanks and raw:
                 texts = getattr(self.doc, "buffer_filtered", self.doc.buffer_texts)
                 raw = [c for c in (consume_blank_lines(c, texts, 1, 0) for c in raw) if c is not None]
-            return [reverse_chunk(c) for c in raw]
+            chunks = [reverse_chunk(c) for c in raw]
+            if self.pane_git is None:
+                return chunks
+            conflicts = [c for c in ld.pair_changes(self.pane_working, self.pane_proposal) if c.tag == "conflict"]
+
+            def overlaps(a0: int, a1: int, b0: int, b1: int) -> bool:
+                if a0 == a1 or b0 == b1:  # an empty side (inserted or deleted lines) counts when it touches
+                    return a0 <= b1 and b0 <= a1
+                return a0 < b1 and b0 < a1
+
+            return [
+                chunk._replace(tag="conflict")
+                if any(overlaps(chunk.start_b, chunk.end_b, c.start_a, c.end_a) for c in conflicts) else chunk
+                for chunk in chunks
+            ]
 
         def _proposal_chunk_iter(self, bounds: Tuple[int, int]):
             lo, hi = bounds

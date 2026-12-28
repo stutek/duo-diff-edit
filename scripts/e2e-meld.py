@@ -1041,9 +1041,9 @@ def run_tests() -> int:
                 mid_drawn = list(tab.textview[1].chunk_iter((0, tab.textbuffer[1].get_line_count() - 1)))
                 right_drawn = list(tab.textview[2].chunk_iter((0, tab.textbuffer[2].get_line_count() - 1)))
                 check(
-                    len(left_drawn) == 1 and left_drawn[0].tag == "replace"
+                    len(left_drawn) == 1 and left_drawn[0].tag == "conflict"
                     and (left_drawn[0].start_a, left_drawn[0].end_a) == (3, 4),
-                    f"left 2-way: textview[0].chunk_iter has only differing line 3, no conflict ({left_drawn})",
+                    f"left 2-way: textview[0] has only differing line 3, red like Middle ({left_drawn})",
                 )
                 check(
                     tab.chunkmap[0].chunks == left_drawn and tab.actiongutter[0].chunks == left_drawn,
@@ -1096,6 +1096,15 @@ def run_tests() -> int:
                 check(
                     m_bg1 != m_bg0 and r_bg1 != r_bg0,
                     f"left 2-way pixels: Middle and Right line 1 stay coloured ({m_bg1} != {m_bg0}, {r_bg1} != {r_bg0})",
+                )
+                tab.textbuffer[2].set_text(left_2way_work)
+                tab.refresh_comparison()
+                wait_until(lambda: not tab.scheduler.tasks_pending())
+                pump(0.4)
+                staged = list(tab.textview[0].chunk_iter((0, tab.textbuffer[0].get_line_count() - 1)))
+                check(
+                    [c.tag for c in staged] == ["replace"],
+                    f"left 2-way: with the git index equal to Middle the block is blue again ({staged})",
                 )
 
                 # 18h. Markdown sticky headings (#..#### at top of scrolled pane, click jumps back)
