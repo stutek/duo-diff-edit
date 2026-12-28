@@ -820,6 +820,41 @@ def run_tests() -> int:
                 tab.focus_pane = tv1
                 tv1.grab_focus()
 
+                # 18b6. After Shift+Alt+Right accepts a word the cursor stays on it: the arrow points at the
+                # git index, and the same keys again stage it, from Middle and from the Proposal
+                base = "same\nalpha OLD gamma\nsame\nsecond OLD line\nsame\n"
+                for focus in (0, 1):
+                    tab.textbuffer[0].set_text(base.replace("OLD", "NEW"))
+                    tab.textbuffer[1].set_text(base)
+                    tab.textbuffer[2].set_text(base)
+                    ctrl._persist_git_index()
+                    tab.refresh_comparison()
+                    ctrl._clear_word_mirror()
+                    ctrl._clear_pending_stage()
+                    ctrl._clear_stage_tags()
+                    pump(0.6)
+                    tab.focus_pane = tab.textview[focus]
+                    tab.textview[focus].grab_focus()
+                    tab.textbuffer[focus].place_cursor(tab.textbuffer[focus].get_iter_at_line_offset(1, 7))
+                    ctrl.set_transfer_hint("word")
+                    ctrl.copy_word(0, 1, active_pane=focus)
+                    pump(0.6)
+                    shapes = [(d, c) for _x, _y, d, c in ctrl.arrow_shapes()]
+                    check(
+                        shapes == [(1, duo_meld.FRAME_GREEN)] and ctrl._cursor_pos(focus)[0] == 1,
+                        f"accept: from pane {focus} the arrow turns to the git index on the same line ({shapes})",
+                    )
+                    check(ctrl.copy_word(0, 1, active_pane=focus), f"accept: from pane {focus} the same keys stage it")
+                    pump(0.3)
+                    staged, _ = protocol.git_index_text(str(repo), "report.md")
+                    check(
+                        "alpha NEW gamma" in staged and "second OLD line" in staged,
+                        f"accept: from pane {focus} only the accepted word is in the git index ({staged!r})",
+                    )
+                    ctrl.set_transfer_hint(None)
+                tab.focus_pane = tv1
+                tv1.grab_focus()
+
                 # 18c. Permanent word colours (pale yellow Proposal <-> Working)
                 tab.textbuffer[0].set_text("alpha beta gamma\n")
                 tab.textbuffer[1].set_text("alpha BETA gamma\n")

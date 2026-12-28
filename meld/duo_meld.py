@@ -896,7 +896,10 @@ def build_classes():
                 if mode == "stage-word" and pane == self.pane_git:
                     sink = src  # restoring: Git index -> Working
                 pending = None
-                if mode == "stage-word" and pane != self.pane_git:
+                if pane != self.pane_git and (
+                    mode == "stage-word"
+                    or (mode == "word" and src == self.pane_working and self._pending_untouched())
+                ):
                     pending = self._pending_stage_target(pane)
                 if pending is not None:
                     spans = self._pending_hint_spans(*pending)
@@ -2166,6 +2169,13 @@ def build_classes():
             }
             return chosen
 
+        def _pending_untouched(self) -> bool:
+            """A fragment waits to be staged and Middle's cursor is still where the accept left it."""
+            return (
+                self._pending_stage is not None
+                and self._pending_stage_cursor == (self.pane_working, self._cursor_pos(self.pane_working))
+            )
+
         def _pending_stage_target(self, active_pane: int) -> Optional[Tuple[Tuple[int, int], Tuple[int, int]]]:
             """The just-accepted (green) fragment, if Ctrl+Shift+Alt+Right from this pane would stage it."""
             if self._pending_stage is None:
@@ -2330,8 +2340,11 @@ def build_classes():
                 if active_pane == self.pane_git:
                     return self.stage_word(active_pane)
 
-            self._clear_pending_stage()
-            self._clear_stage_tags()
+            # Right after an accept the cursor rests on the accepted word, so a second Shift+Alt+Right stages
+            # it: the pending fragment is kept until this press turns out to transfer something else.
+            if self._pending_stage is not None and not self._pending_untouched():
+                self._clear_pending_stage()
+                self._clear_stage_tags()
             changes = self._word_changes()
             if not changes:
                 if src_pane == self.pane_proposal and dst_pane == self.pane_working and self.pane_git is not None:
@@ -2356,11 +2369,13 @@ def build_classes():
                 if (
                     src_pane == self.pane_proposal
                     and dst_pane == self.pane_working
-                    and active_pane == self.pane_working
+                    and (active_pane == self.pane_working or self._pending_stage is not None)
                     and self.pane_git is not None
                 ):
                     return self.stage_word(active_pane)
                 return False
+            self._clear_pending_stage()
+            self._clear_stage_tags()
 
             src_side = "a" if src_pane == self.pane_proposal else "b"
             dst_side = "b" if src_side == "a" else "a"
@@ -2416,10 +2431,9 @@ def build_classes():
                 ws = min(sp[0] for sp in applied_spans)
                 we = max(sp[1] for sp in applied_spans)
                 self._clear_word_mirror()
-                # Step to next proposal word (yellow) so rapid Shift+Alt+Right keeps accepting,
-                # while marking the just-accepted fragment in bright green for instant Ctrl+Shift+Alt+Right staging.
-                self.step_word(active_pane, 1, only="proposal")
-                self._highlight_stage_ready(ws, we, move_cursor=False)
+                # The cursor stays on the just-accepted fragment, marked bright green: the arrow now points at
+                # the git index and the next Shift+Alt+Right stages it. Shift+Alt+Down goes to the next word.
+                self._highlight_stage_ready(ws, we, move_cursor=active_pane == self.pane_working)
             return True
 
     class DuoWindowController:
