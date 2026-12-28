@@ -7,6 +7,9 @@ tags: [todo, bugs]
 
 # Open points
 
+- [x] **A multi-line selection framed the wrong source and sink (reported 2026-12-28).** Selections were paired by a second matcher (`difflib`), not by the blocks Meld shows; on a long report it merged lines 65-229 into one block. Fixed the same day: pairing follows Meld's blocks.
+- [ ] **Inside one changed block with unequal sides, lines still pair by position (2026-12-28).** Selecting lines beyond the shorter side frames an empty sink. Pairing by similarity would be the next step if it bites in practice.
+
 - [x] **A freshly opened file did not get its unsaved text back, and the copy was then deleted (2026-12-28).** The restore hung on the buffer-handler hook, which Meld does not call on the first load. Fixed the same day: restore runs once every pane is loaded, and a clean buffer never deletes a copy that was not restored.
 
 - [x] **Recovery copy did not survive a reboot (2026-12-28 12:24:50.627210403).** Fixed the same day: copies live under `~/.local/state` (old ones move over at start), a superseded copy is kept as `<name>.superseded`. A window started before the fix writes to the old place until restarted.

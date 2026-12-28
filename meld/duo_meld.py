@@ -1604,15 +1604,23 @@ def build_classes():
                 lines.append(pane_lines)
             (start, _), (last, end_col) = self._selection_range(pane)
             end = last if end_col == 0 and last > start else last + 1
+
+            def mapped(a: int, b: int, first: int, stop: int) -> Tuple[int, int]:
+                # Pair lines by the blocks on screen (Meld's own diff), never by a second matcher.
+                opcodes = protocol.opcodes_from_chunks(
+                    self.doc.linediffer.pair_changes(a, b), len(lines[a]), len(lines[b])
+                )
+                return protocol.map_line_range(lines[a], lines[b], first, stop, opcodes)
+
             if pane == dst:
                 d0, d1 = start, end
-                s0, s1 = protocol.map_line_range(lines[dst], lines[src], start, end)
+                s0, s1 = mapped(dst, src, start, end)
             else:
                 # Staging from the Proposal: find the selected lines in Working first.
                 if pane != src:
-                    start, end = protocol.map_line_range(lines[pane], lines[src], start, end)
+                    start, end = mapped(pane, src, start, end)
                 s0, s1 = start, end
-                d0, d1 = protocol.map_line_range(lines[src], lines[dst], start, end)
+                d0, d1 = mapped(src, dst, start, end)
             if lines[src][s0:s1] == lines[dst][d0:d1]:
                 return None
             # Removing the last lines must also remove the line break before them.

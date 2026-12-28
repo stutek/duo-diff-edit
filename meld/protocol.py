@@ -220,13 +220,29 @@ def ensure_proposal(user_file: str, proposal_path: pathlib.Path) -> None:
     os.replace(tmp, proposal_path)
 
 
-def map_line_range(src: List[str], dst: List[str], start: int, end: int) -> Tuple[int, int]:
+def opcodes_from_chunks(chunks, src_len: int, dst_len: int) -> List[Tuple[str, int, int, int, int]]:
+    """difflib-style opcodes from a diff's changed blocks `(tag, src0, src1, dst0, dst1)`, gaps filled as equal."""
+    opcodes: List[Tuple[str, int, int, int, int]] = []
+    a = b = 0
+    for tag, a0, a1, b0, b1 in chunks:
+        if a0 > a or b0 > b:
+            opcodes.append(("equal", a, a0, b, b0))
+        opcodes.append((tag, a0, a1, b0, b1))
+        a, b = a1, b1
+    if a < src_len or b < dst_len:
+        opcodes.append(("equal", a, src_len, b, dst_len))
+    return opcodes
+
+
+def map_line_range(src: List[str], dst: List[str], start: int, end: int, opcodes=None) -> Tuple[int, int]:
     """The lines of `dst` that stand where lines [start, end) of `src` are.
 
     Inside a changed block lines pair up by their offset from its start; the end of the block in `src` is
     always its end in `dst`. A line inserted right at either end of the range belongs to it.
+    `opcodes` are the blocks of the diff the user sees; without them difflib computes its own.
     """
-    opcodes = difflib.SequenceMatcher(None, src, dst, autojunk=False).get_opcodes()
+    if opcodes is None:
+        opcodes = difflib.SequenceMatcher(None, src, dst, autojunk=False).get_opcodes()
 
     def boundary(at: int, is_end: bool) -> int:
         for n, (tag, a0, a1, b0, b1) in enumerate(opcodes):

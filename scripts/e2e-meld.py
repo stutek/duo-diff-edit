@@ -610,6 +610,21 @@ def run_tests() -> int:
                         f"empty line ({mode}): inserted empty line copied Left -> Middle",
                     )
 
+                # 18b1. A selection is mapped by the blocks on screen. Here Meld shows Proposal line 4 as
+                # unchanged (= Working line 4), while difflib would put it past the end of Working.
+                tab.textbuffer[0].set_text("b\na\nc\nc")
+                tab.textbuffer[1].set_text("a\ne\na\nc")
+                tab.textbuffer[2].set_text("a\ne\na\nc")  # a differing third pane would merge the blocks
+                tab.refresh_comparison()
+                pump(0.6)
+                buf_l = tab.textbuffer[0]
+                buf_l.select_range(buf_l.get_iter_at_line(3), buf_l.get_end_iter())
+                check(
+                    ctrl._selection_block(0, 0, 1) is None,
+                    "selection: a line shown as unchanged is nothing to transfer",
+                )
+                buf_l.place_cursor(buf_l.get_iter_at_line(0))
+
                 # 18b2. A selection is copied as one block: exactly its lines, however many changes they span
                 sel_left = "one L\ntwo L\nsame\nfour L\nfive L"
                 sel_mid = "one M\ntwo M\nsame\nfour M\nfive M"

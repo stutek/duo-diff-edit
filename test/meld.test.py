@@ -339,6 +339,14 @@ class ProtocolTest(unittest.TestCase):
         ])
         self.assertEqual(protocol.markdown_table_lines(text), [0, 1, 6])
 
+    def test_map_line_range_follows_given_blocks(self):
+        old, new = ["b", "a", "c", "c"], ["a", "e", "a", "c"]
+        # The blocks of a diff that keeps old[1] = new[0] and old[3] = new[3].
+        blocks = [("delete", 0, 1, 0, 0), ("replace", 2, 3, 1, 3)]
+        ops = protocol.opcodes_from_chunks(blocks, len(old), len(new))
+        self.assertEqual(ops[-1], ("equal", 3, 4, 3, 4))
+        self.assertEqual(protocol.map_line_range(old, new, 3, 4, ops), (3, 4))
+
     def test_map_line_range(self):
         old = ["same", "a1", "a2", "a3", "a4", "tail"]
         new = ["same", "b1", "b2", "tail"]
