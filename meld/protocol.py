@@ -192,6 +192,31 @@ def ensure_proposal(user_file: str, proposal_path: pathlib.Path) -> None:
     os.replace(tmp, proposal_path)
 
 
+def map_line_range(src: List[str], dst: List[str], start: int, end: int) -> Tuple[int, int]:
+    """The lines of `dst` that stand where lines [start, end) of `src` are.
+
+    Inside a changed block lines pair up by their offset from its start; the end of the block in `src` is
+    always its end in `dst`. A line inserted right at either end of the range belongs to it.
+    """
+    opcodes = difflib.SequenceMatcher(None, src, dst, autojunk=False).get_opcodes()
+
+    def boundary(at: int, is_end: bool) -> int:
+        for n, (tag, a0, a1, b0, b1) in enumerate(opcodes):
+            if at > a1:
+                continue
+            if tag == "insert":
+                return b1 if is_end else b0
+            if at < a1:
+                return min(b0 + (at - a0), b1)
+            # at == a1: an insertion right here comes next in the list and decides.
+            if n + 1 == len(opcodes) or opcodes[n + 1][0] != "insert":
+                return b1
+        return len(dst)
+
+    low, high = boundary(start, False), boundary(end, True)
+    return low, max(low, high)
+
+
 def git_shadow_of(user_file: str, base: Optional[pathlib.Path] = None) -> Optional[pathlib.Path]:
     return safe_under(base or git_cache_dir(), user_file)
 

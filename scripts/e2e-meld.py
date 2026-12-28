@@ -609,6 +609,28 @@ def run_tests() -> int:
                         f"empty line ({mode}): inserted empty line copied Left -> Middle",
                     )
 
+                # 18b2. A selection is copied as one block: exactly its lines, however many changes they span
+                sel_left = "one L\ntwo L\nsame\nfour L\nfive L"
+                sel_mid = "one M\ntwo M\nsame\nfour M\nfive M"
+                for name, pane_sel, first, last, key, target, expected in (
+                    ("Alt+Right, all", 0, 0, 4, "right", 1, sel_left),
+                    ("Alt+Right, part", 0, 1, 3, "right", 1, "one M\ntwo L\nsame\nfour L\nfive M"),
+                    ("Alt+Right from Middle", 1, 3, 4, "right", 1, "one M\ntwo M\nsame\nfour L\nfive L"),
+                    ("Alt+Left", 1, 0, 0, "left", 0, "one M\ntwo L\nsame\nfour L\nfive L"),
+                ):
+                    tab.textbuffer[0].set_text(sel_left)
+                    tab.textbuffer[1].set_text(sel_mid)
+                    tab.refresh_comparison()
+                    pump(0.2)
+                    buf_sel = tab.textbuffer[pane_sel]
+                    sel_end = buf_sel.get_iter_at_line(last)
+                    sel_end.forward_to_line_end()
+                    buf_sel.select_range(buf_sel.get_iter_at_line(first), sel_end)
+                    done = ctrl.push_block_right(pane_sel) if key == "right" else ctrl.push_block_left(pane_sel)
+                    pump(0.1)
+                    got = duo_meld._buffer_text(tab.textbuffer[target])
+                    check(done and got.rstrip("\n") == expected, f"selection ({name}): copied as one block ({got!r})")
+
                 # 18c. Permanent word colours (pale yellow Proposal <-> Working) and the active-change border
                 tab.textbuffer[0].set_text("alpha beta gamma\n")
                 tab.textbuffer[1].set_text("alpha BETA gamma\n")

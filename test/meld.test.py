@@ -338,6 +338,19 @@ class ProtocolTest(unittest.TestCase):
         ])
         self.assertEqual(protocol.markdown_table_lines(text), [0, 1, 6])
 
+    def test_map_line_range(self):
+        old = ["same", "a1", "a2", "a3", "a4", "tail"]
+        new = ["same", "b1", "b2", "tail"]
+        m = protocol.map_line_range
+        self.assertEqual(m(old, new, 0, 6), (0, 4))  # everything selected
+        self.assertEqual(m(old, new, 1, 3), (1, 3))  # head of a changed block: pairs by offset
+        self.assertEqual(m(old, new, 3, 5), (3, 3))  # its tail beyond the shorter side: nothing there
+        self.assertEqual(m(old, new, 2, 5), (2, 3))  # up to the block's end takes the rest
+        self.assertEqual(m(new, old, 2, 3), (2, 5))
+        self.assertEqual(m(["x", "y"], ["x", "added", "y"], 0, 1), (0, 2))  # insertion at the end of the range
+        self.assertEqual(m(["x", "y"], ["x", "added", "y"], 1, 2), (1, 3))  # insertion at its start
+        self.assertEqual(m(["x"], ["x", "added"], 0, 1), (0, 2))  # insertion at end of file
+
     def test_table_padding_adjustment(self):
         # Exact regression from line 24: inserting ", odobrila Albina" (+17 chars) shrinks
         # trailing cell padding 59 -> 42 so Left and Middle become byte-for-byte identical.

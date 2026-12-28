@@ -51,6 +51,8 @@ Files outside a git repository open cleanly in 2-pane mode (`Proposal | Working`
 | Search / zoom inside Markdown Preview         | `Ctrl+scroll` (zoom)         | `Ctrl+F` (`Enter`/`Shift+Enter`/`F3`), `Ctrl+`/`-`/`0`  |
 | Jump to owning agent session                  | `↗ <label>` in header        | `Ctrl+Shift+A`                                          |
 
+With text selected, `Alt+→`, `Alt+←` and `Ctrl+Alt+→` copy the selected lines (always whole lines) as one block instead of the block at the cursor. Inside a changed block, lines pair up by their position in it; a selection that reaches the end of a block takes the rest of the other side.
+
 - **Table-padding preservation & clean wrapping:** copying a word or selection inside a space-padded Markdown table cell rebalances trailing spaces before `|` atomically in the same Undo step, avoiding phantom whitespace conflicts. Excess table-alignment spaces before `|` are also visually collapsed (`size=1` Pango tag, `invisible=False`) so long padded table rows wrap naturally without orphan words while every space byte stays intact on disk, in diffs, and in git.
 - **Unsaved Working-pane crash recovery:** unsaved Working edits are persisted atomically to a private mode-`0600` recovery file (flushed on `SIGTERM`/`SIGINT`), restored into an unsaved buffer on reopen when strictly newer than disk, and removed automatically on manual `Ctrl+S`.
 - **Agent session jump:** an agent passes its session reference with `--session <json>`; Duo Diff Edit validates it and writes `<dir>/duo-diff-edit-sessions/<file>.json` itself, so `↗ <label>` (`Ctrl+Shift+A`) raises the originating window (KDE Plasma 6 KWin via `qdbus6`, safe deep-link URIs, or X11 `wmctrl`).

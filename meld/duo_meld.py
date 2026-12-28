@@ -267,6 +267,7 @@ def build_classes():
     from meld.actiongutter import ActionIcons
     from meld.filediff import FileDiff
     from meld.matchers.diffutil import consume_blank_lines, reverse_chunk
+    from meld.matchers.myers import DiffChunk
     from meld.meldapp import MeldApp
     from meld.meldwindow import MeldWindow
 
@@ -1490,25 +1491,55 @@ def build_classes():
             start, end = (chunk.start_a, chunk.end_a) if pane == src else (chunk.start_b, chunk.end_b)
             return chunk if start == end == line + 1 else None
 
+        def _selection_block(self, pane: int, src: int, dst: int) -> Optional[DiffChunk]:
+            """The lines selected in `pane` as one src -> dst block, or None when both sides already agree."""
+            lines = []
+            for i in range(self.doc.num_panes):
+                buf = self.doc.textbuffer[i]
+                pane_lines = _buffer_text(buf).splitlines()
+                # An empty last line is a line in the buffer, which splitlines() drops.
+                pane_lines += [""] * (buf.get_line_count() - len(pane_lines))
+                lines.append(pane_lines)
+            (start, _), (last, end_col) = self._selection_range(pane)
+            end = last if end_col == 0 and last > start else last + 1
+            if pane == dst:
+                d0, d1 = start, end
+                s0, s1 = protocol.map_line_range(lines[dst], lines[src], start, end)
+            else:
+                # Staging from the Proposal: find the selected lines in Working first.
+                if pane != src:
+                    start, end = protocol.map_line_range(lines[pane], lines[src], start, end)
+                s0, s1 = start, end
+                d0, d1 = protocol.map_line_range(lines[src], lines[dst], start, end)
+            if lines[src][s0:s1] == lines[dst][d0:d1]:
+                return None
+            # Removing the last lines must also remove the line break before them.
+            if s0 == s1 and d1 >= len(lines[dst]) and d0 > 0 and s0 > 0:
+                s0, d0 = s0 - 1, d0 - 1
+            return DiffChunk("replace", s0, s1, d0, d1)
+
+        def _transfer_block(self, pane: int, src: int, dst: int) -> bool:
+            """Copy src -> dst: the selection as one block, else the changed block at the cursor."""
+            if self.doc.textbuffer[pane].get_has_selection():
+                chunk = self._selection_block(pane, src, dst)
+            else:
+                chunk = self._chunk_at_cursor(pane, src, dst)
+            if chunk is None:
+                return False
+            self.replace_chunk(src, dst, chunk)
+            return True
+
         def push_block_right(self, pane: int, *, stage_only: bool = False) -> bool:
             if not stage_only and pane in (self.pane_proposal, self.pane_working):
-                chunk = self._chunk_at_cursor(pane, self.pane_proposal, self.pane_working)
-                if chunk is not None:
-                    self.replace_chunk(self.pane_proposal, self.pane_working, chunk)
+                if self._transfer_block(pane, self.pane_proposal, self.pane_working):
                     return True
             if self.pane_git is not None:
-                chunk = self._chunk_at_cursor(pane, self.pane_working, self.pane_git)
-                if chunk is not None:
-                    self.replace_chunk(self.pane_working, self.pane_git, chunk)
-                    return True
+                return self._transfer_block(pane, self.pane_working, self.pane_git)
             return False
 
         def push_block_left(self, pane: int) -> bool:
             if pane in (self.pane_proposal, self.pane_working):
-                chunk = self._chunk_at_cursor(pane, self.pane_working, self.pane_proposal)
-                if chunk is not None:
-                    self.replace_chunk(self.pane_working, self.pane_proposal, chunk)
-                    return True
+                return self._transfer_block(pane, self.pane_working, self.pane_proposal)
             return False
 
         # --- Save hooks ---------------------------------------------------------
