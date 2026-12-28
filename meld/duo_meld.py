@@ -952,21 +952,29 @@ def build_classes():
                 other: (self._iter_at(o_buf, o_start), self._iter_at(o_buf, o_end)),
             }
 
-        def _draw_frame(self, tv, cr, span: Tuple[Gtk.TextIter, Gtk.TextIter], sink: bool, colour: str) -> None:
-            """Solid frame: source (or either end); dashed: the sink of a one-way transfer."""
-            rects = self._span_rects(tv, *span)
-            if not rects:
-                return
+        def _frame_boxes(self, tv, s: Gtk.TextIter, e: Gtk.TextIter) -> List[Tuple[int, int, int, int]]:
+            """What to outline for [s, e): one box around whole lines, else one per wrapped piece.
+
+            A single box around a fragment that wraps would take in all the text between its two ends.
+            """
+            rects = self._span_rects(tv, s, e)
+            if not rects or not (s.starts_line() and e.ends_line()):
+                return rects
             x0 = min(x for x, _y, _w, _h in rects)
             y0 = min(y for _x, y, _w, _h in rects)
             x1 = max(x + w for x, _y, w, _h in rects)
             y1 = max(y + h for _x, y, _w, h in rects)
+            return [(x0, y0, x1 - x0, y1 - y0)]
+
+        def _draw_frame(self, tv, cr, span: Tuple[Gtk.TextIter, Gtk.TextIter], sink: bool, colour: str) -> None:
+            """Solid frame: source (or either end); dashed: the sink of a one-way transfer."""
             cr.save()
             cr.set_source_rgb(*_rgb(colour))
             cr.set_line_width(2.0)
             if sink:
                 cr.set_dash([6.0, 4.0])
-            cr.rectangle(x0 - 1, y0 + 1, x1 - x0 + 2, max(1, y1 - y0 - 2))
+            for x, y, w, h in self._frame_boxes(tv, *span):
+                cr.rectangle(x - 1, y + 1, w + 2, max(1, h - 2))
             cr.stroke()
             cr.restore()
 

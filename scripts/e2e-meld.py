@@ -770,6 +770,26 @@ def run_tests() -> int:
                 key(Gdk.KEY_Alt_L, alt, False)
                 check(not ctrl.arrow_shapes(), "arrow: releasing Alt removes it")
 
+                # A fragment that wraps is outlined piece by piece; whole lines get one box
+                before = duo_meld._buffer_text(tab.textbuffer[1])
+                tab.textbuffer[1].set_text("word " * 80)
+                pump(0.4)
+                wbuf, tv = tab.textbuffer[1], tab.textview[1]
+                wrap = wbuf.get_start_iter()
+                tv.forward_display_line(wrap)
+                s, e = wrap.copy(), wrap.copy()
+                s.backward_chars(10)
+                e.forward_chars(10)
+                boxes = ctrl._frame_boxes(tv, s, e)
+                check(
+                    len(boxes) == 2 and all(w < 100 for _x, _y, w, _h in boxes),
+                    f"hint: a wrapped fragment is outlined in two short pieces, not one wide box ({boxes})",
+                )
+                whole = ctrl._frame_boxes(tv, *wbuf.get_bounds())
+                check(len(whole) == 1, f"hint: whole lines are outlined with one box ({whole})")
+                tab.textbuffer[1].set_text(before)
+                pump(0.3)
+
                 # 18b5. Only the git index differs: the same Alt now frames in green; the git pane frames nothing
                 middle = duo_meld._buffer_text(tab.textbuffer[1])
                 tab.textbuffer[0].set_text(middle)
