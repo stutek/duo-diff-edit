@@ -315,6 +315,7 @@ def build_classes():
             self._preview_change_timer: Optional[int] = None
             self._recovery_timer: Optional[int] = None
             self._recovery_checked = False
+            self._loaded_panes: set = set()
             self._hint: Optional[Tuple[int, str]] = None
             self.recovered_on_load = False
             self.pane_proposal = 0
@@ -1116,10 +1117,15 @@ def build_classes():
             buf = self.doc.textbuffer[self.pane_working]
             if buf.get_modified():
                 return protocol.write_recovery(self.user_file, _buffer_text(buf))
-            protocol.clear_recovery(self.user_file)
+            # A clean buffer says nothing about a copy that has not been restored yet: keep that one.
+            if self._recovery_checked:
+                protocol.clear_recovery(self.user_file)
             return False
 
         def _restore_recovery_if_any(self) -> bool:
+            if self._recovery_checked:
+                return False
+            self._recovery_checked = True
             rec = protocol.read_recovery(self.user_file)
             if rec is None:
                 return False
@@ -1208,9 +1214,6 @@ def build_classes():
             self.doc._disconnect_buffer_handlers()
             self._orig_connect_buffer_handlers()
             GLib.idle_add(self._apply_all_languages)
-            if not self._recovery_checked:
-                self._recovery_checked = True
-                GLib.idle_add(self._restore_recovery_if_any)
 
         def _apply_pane_labels(self) -> None:
             base = os.path.basename(self.user_file)
@@ -1242,6 +1245,11 @@ def build_classes():
                 if pane == self.pane_proposal:
                     self._last_proposal_sig = _file_sig(self.proposal_path)
                 self._apply_pane_labels()
+                # Restore unsaved text once every pane has its file (Meld does not reconnect its
+                # buffer handlers after the first load, so that is no place to hook this).
+                self._loaded_panes.add(pane)
+                if len(self._loaded_panes) == self.doc.num_panes:
+                    GLib.idle_add(self._restore_recovery_if_any)
 
         def _on_file_changed(self, data):
             for pane in (self.pane_proposal, self.pane_git):

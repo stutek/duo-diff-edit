@@ -1116,6 +1116,8 @@ def run_tests() -> int:
                 unsaved_txt = "# Disk baseline\nUnsaved work preserved across restart\n"
                 check(protocol.write_recovery(str(rec_doc), unsaved_txt), "recovery: wrote private recovery file")
                 rec_ctrl = wctrl.open_duo_pair(str(rec_doc))
+                rec_ctrl.flush_recovery()  # a flush while the file is still loading must not delete the copy
+                check(protocol.recovery_of(str(rec_doc)).exists(), "recovery: an unrestored copy survives a flush")
                 check(
                     wait_until(lambda: duo_meld._buffer_text(rec_ctrl.doc.textbuffer[1]) == unsaved_txt),
                     "recovery: reopening file restored unsaved Working text",
