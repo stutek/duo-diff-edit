@@ -121,6 +121,21 @@ def bootstrap_meld() -> None:
     _BOOTSTRAPPED = True
 
 
+_LANGUAGE_KEEPERS: Dict[str, GtkSource.Buffer] = {}
+
+
+def _keep_language(language: Optional[GtkSource.Language]) -> None:
+    """Hold a parsed language for the life of the process.
+
+    GtkSourceView drops the parsed definition with its last buffer and parses it again for the next
+    one. With libxml2 2.15 every parse leaves its .lang files open, until the process runs out of
+    file descriptors ("Error flushing display: Too many open files").
+    """
+    if language is not None and language.get_id() not in _LANGUAGE_KEEPERS:
+        keeper = _LANGUAGE_KEEPERS[language.get_id()] = GtkSource.Buffer()
+        keeper.set_language(language)
+
+
 def _recolor_after(method):
     """Recompute word colours right after a transfer, before the next frame, so no stale colour flashes.
 
@@ -276,6 +291,7 @@ def build_classes():
     from meld.matchers.myers import DiffChunk
     from meld.meldapp import MeldApp
     from meld.meldwindow import MeldWindow
+    from meld.sourceview import LanguageManager
 
     # Scale chunk arrows to 12 px so narrower 13 px action gutters fit them without clipping
     ActionIcons.pixbuf_height = 12
@@ -367,8 +383,8 @@ def build_classes():
             self._pending_stage_cursor: Optional[Tuple[int, Tuple[int, int]]] = None
             self._last_accept_pane: int = self.pane_working
 
-            lm = GtkSource.LanguageManager.get_default()
-            self._source_language = lm.guess_language(self.user_file, None)
+            # Meld's own manager: a second one has its own language objects, so every refresh would switch between them
+            self._source_language = LanguageManager.manager.guess_language(self.user_file, None)
 
             # Save original bound methods on this FileDiff instance before wrapping
             self._orig_file_loaded = doc.file_loaded
@@ -1395,7 +1411,9 @@ def build_classes():
             self._on_working_scrolled(self, self.working_top_line())
 
         def _apply_language(self, buf: GtkSource.Buffer) -> None:
+            _keep_language(buf.get_language())  # Meld may have picked another one for the same file
             if self._source_language is not None:
+                _keep_language(self._source_language)
                 buf.set_language(self._source_language)
                 buf.set_highlight_syntax(True)
 

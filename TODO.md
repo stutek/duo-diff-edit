@@ -7,6 +7,8 @@ tags: [todo, bugs]
 
 # Open points
 
+- [x] **The window crashed with "Too many open files" (2026-12-28 22:00:34, reported by the RAMS session).** Duo and Meld used two language managers, so every refresh parsed the Markdown definition again, and each parse leaves its `.lang` files open (GtkSourceView 4.8.4 with libxml2 2.15.2). Fixed the same day: one manager, and each language is parsed once per process. Unsaved text was not lost: the recovery copy was restored on the next start. A window started before the fix keeps leaking until restarted.
+
 - [x] **A multi-line selection framed the wrong source and sink (reported 2026-12-28).** Selections were paired by a second matcher (`difflib`), not by the blocks Meld shows; on a long report it merged lines 65-229 into one block. Fixed the same day: pairing follows Meld's blocks.
 - [ ] **Inside one changed block with unequal sides, lines still pair by position (2026-12-28).** Selecting lines beyond the shorter side frames an empty sink. Pairing by similarity would be the next step if it bites in practice.
 

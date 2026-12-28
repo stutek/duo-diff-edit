@@ -1288,6 +1288,22 @@ def run_tests() -> int:
                 )
                 check(rec_doc.read_text(encoding="utf-8") == unsaved_txt, "recovery: saved text matches recovered edits")
 
+                # Every parse of a language leaves its .lang files open (GtkSourceView with libxml2 2.15)
+                def open_lang_files() -> int:
+                    links = []
+                    for fd in os.listdir("/proc/self/fd"):
+                        try:
+                            links.append(os.readlink(f"/proc/self/fd/{fd}"))
+                        except OSError:
+                            pass  # the descriptor of the listing itself
+                    return sum("/language-specs/" in link for link in links)
+
+                lang_before = open_lang_files()
+                for _ in range(5):
+                    rec_ctrl.doc.refresh_comparison()
+                    pump(0.2)
+                check(open_lang_files() == lang_before, f"languages: refreshes leave no files open ({lang_before} -> {open_lang_files()})")
+
                 # 20. Commit button. The agent is played by the two shell blocks of SKILL.md, run as written there.
                 skill = (ROOT / "plugin" / "skills" / "duo-diff-edit" / "SKILL.md").read_text(encoding="utf-8")
                 blocks = re.findall(r"```bash\n(.*?)```", skill, re.S)
