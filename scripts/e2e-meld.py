@@ -375,7 +375,8 @@ def run_tests() -> int:
                 saves_before = right_saves()  # an earlier step saved too; its event must not end the wait
                 tab.save_file(1)
                 check(wait_until(lambda: right_saves() == saves_before + 1), "save: manual Save on Working emitted SAVE manual right")
-                check(doc_path.read_text(encoding="utf-8") == "ONE\nTWO\nTHREE\nFOUR\n", "save: Working file written to disk")
+                on_disk = doc_path.read_text(encoding="utf-8")
+                check(on_disk == "ONE\nTWO\nTHREE\nFOUR\n", f"save: Working file written to disk ({on_disk!r})")
                 tab.save_file(0)
                 check(" SAVE manual left " in protocol.events_file().read_text(encoding="utf-8"), "save: manual Save on Proposal emitted SAVE manual left")
 
