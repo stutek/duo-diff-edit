@@ -369,8 +369,12 @@ def run_tests() -> int:
                 check(idx_after_all == "ONE\nTWO\nTHREE\nFOUR\n", "git: Stage File staged entire Working buffer")
 
                 # 12. Manual Save (Working -> SAVE manual right, Proposal -> SAVE manual left)
+                def right_saves() -> int:
+                    return protocol.events_file().read_text(encoding="utf-8").count(" SAVE manual right ")
+
+                saves_before = right_saves()  # an earlier step saved too; its event must not end the wait
                 tab.save_file(1)
-                check(wait_until(lambda: " SAVE manual right " in protocol.events_file().read_text(encoding="utf-8")), "save: manual Save on Working emitted SAVE manual right")
+                check(wait_until(lambda: right_saves() == saves_before + 1), "save: manual Save on Working emitted SAVE manual right")
                 check(doc_path.read_text(encoding="utf-8") == "ONE\nTWO\nTHREE\nFOUR\n", "save: Working file written to disk")
                 tab.save_file(0)
                 check(" SAVE manual left " in protocol.events_file().read_text(encoding="utf-8"), "save: manual Save on Proposal emitted SAVE manual left")
